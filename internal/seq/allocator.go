@@ -14,7 +14,7 @@ type MaxSeqStore interface {
 
 // Allocator 会话级 seq 发号器。
 // 正常路径：一次 Redis EVAL 完成原子领号。
-// 恢复路径：Redis 键缺失（如重启丢数据）时，从 MySQL MAX(seq) 初始化，防止 seq 回退重号。
+// 恢复路径：Redis 键缺失（如重启丢数据）时，从 MySQL 已记录的最高序号初始化。
 type Allocator struct {
 	rdb   *redis.Client
 	store MaxSeqStore
@@ -59,4 +59,23 @@ func (a *Allocator) Alloc(ctx context.Context, convID string) (int64, error) {
 		return 0, fmt.Errorf("seq alloc after init: %w", err)
 	}
 	return n, nil
+}
+
+// 长度与字典序比较保持十进制整数的精度，Lua number 无法精确表示全部 BIGINT。
+var rebaseScript = redis.NewScript(`
+local cur = redis.call('GET', KEYS[1])
+local floor = ARGV[1]
+if not cur or #cur < #floor or (#cur == #floor and cur < floor) then
+  redis.call('SET', KEYS[1], floor)
+end
+return 1
+`)
+
+// Rebase 在旧序号被拒绝后将 Redis 计数器向前校正，保留其他并发请求领过的序号。
+func (a *Allocator) Rebase(ctx context.Context, convID string) error {
+	floor, err := a.store.MaxSeq(ctx, convID)
+	if err != nil {
+		return err
+	}
+	return rebaseScript.Run(ctx, a.rdb, []string{"seq:" + convID}, floor).Err()
 }

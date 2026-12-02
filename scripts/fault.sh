@@ -60,7 +60,7 @@ sleep 2
 ./bin/logic.exe > /tmp/f_logic2.log 2>&1 & LPID2=$!
 sleep 8; wait "$APID" 2>/dev/null
 grep -q "$L2" /tmp/f_bob.log || fail "F2: post-restart delivery"
-grep -q "消息发送失败" /tmp/f_a2.log || fail "F2: send during outage should get failure notice"
+grep -q "消息发送结果待确认" /tmp/f_a2.log || fail "F2: send during outage should report an unknown outcome"
 
 # F3 Redis SIGKILL→重启→删 seq 键：发号器必须从 DB MAX(seq) 恢复，不回退
 docker kill -s KILL im-redis >/dev/null 2>&1
@@ -86,7 +86,7 @@ for i in $(seq 1 30); do
 done
 sleep 12; wait "$APID" 2>/dev/null
 grep -q "$M2" /tmp/f_bob.log || fail "F4: delivery after mysql restart"
-grep -q "消息发送失败" /tmp/f_a4.log || fail "F4: send during outage should get failure notice"
+grep -q "消息发送结果待确认" /tmp/f_a4.log || fail "F4: send during outage should report an unknown outcome"
 
 # F5 终态健康投递
 (sleep 1; echo "$Z1"; sleep 2) | ./bin/imcli.exe -user alice -peer bob -password alice123 -dir "$CACHE" > /tmp/f_a5.log 2>&1 & APID=$!

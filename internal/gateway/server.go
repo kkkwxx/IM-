@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -140,26 +142,42 @@ func (s *Server) subscribePush(ctx context.Context) {
 
 // Run 启动 WebSocket 服务与 Pub/Sub 订阅，阻塞直到 ctx 取消。
 func (s *Server) Run(ctx context.Context) error {
+	listener, err := net.Listen("tcp", s.cfg.WSAddr)
+	if err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", s.handleWS)
 	httpSrv := &http.Server{Addr: s.cfg.WSAddr, Handler: mux}
 
-	go s.subscribePush(ctx)
+	subCtx, stopSub := context.WithCancel(ctx)
+	subDone := make(chan struct{})
+	go func() {
+		defer close(subDone)
+		s.subscribePush(subCtx)
+	}()
 
 	errCh := make(chan error, 1)
-	go func() { errCh <- httpSrv.ListenAndServe() }()
+	go func() { errCh <- httpSrv.Serve(listener) }()
 
-	slog.Info("gateway started", "ws", s.cfg.WSAddr, "addr", s.cfg.Addr)
+	slog.Info("gateway started", "ws", listener.Addr().String(), "addr", s.cfg.Addr)
 
 	select {
 	case <-ctx.Done():
-	case err := <-errCh:
-		slog.Error("server error", "err", err)
+	case err = <-errCh:
 	}
 
+	stopSub()
 	s.hub.closeAll()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	httpSrv.Shutdown(shutdownCtx)
-	return nil
+	shutdownErr := httpSrv.Shutdown(shutdownCtx)
+	<-subDone
+	if err == nil {
+		err = <-errCh
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		return shutdownErr
+	}
+	return errors.Join(err, shutdownErr)
 }

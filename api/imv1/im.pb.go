@@ -79,9 +79,13 @@ type Envelope struct {
 	From          string                 `protobuf:"bytes,3,opt,name=from,proto3" json:"from,omitempty"` // 发送者 uid；gateway 强制改写为连接身份，防伪造
 	To            string                 `protobuf:"bytes,4,opt,name=to,proto3" json:"to,omitempty"`     // 接收者 uid（M4 群聊时为 conversation_id）
 	Content       string                 `protobuf:"bytes,5,opt,name=content,proto3" json:"content,omitempty"`
-	TimestampMs   int64                  `protobuf:"varint,6,opt,name=timestamp_ms,json=timestampMs,proto3" json:"timestamp_ms,omitempty"` // logic 填服务器时间；仅展示用，不做排序依据（排序靠 M2 的 seq）
-	Hop           uint32                 `protobuf:"varint,7,opt,name=hop,proto3" json:"hop,omitempty"`                                    // [M5 预留] agent 防循环跳数，M1 起透传
-	Seq           uint64                 `protobuf:"varint,8,opt,name=seq,proto3" json:"seq,omitempty"`                                    // 会话级单调递增序号；logic 落库后填写，客户端据此推进同步水位
+	TimestampMs   int64                  `protobuf:"varint,6,opt,name=timestamp_ms,json=timestampMs,proto3" json:"timestamp_ms,omitempty"`         // logic 填服务器时间；仅展示用，不做排序依据（排序靠 M2 的 seq）
+	Hop           uint32                 `protobuf:"varint,7,opt,name=hop,proto3" json:"hop,omitempty"`                                            // [M5 预留] agent 防循环跳数，M1 起透传
+	Seq           uint64                 `protobuf:"varint,8,opt,name=seq,proto3" json:"seq,omitempty"`                                            // 会话级单调递增序号；logic 落库后填写，客户端据此推进同步水位
+	RequestMsgId  string                 `protobuf:"bytes,9,opt,name=request_msg_id,json=requestMsgId,proto3" json:"request_msg_id,omitempty"`     // SYSTEM 帧关联的发送请求
+	RequestConvId string                 `protobuf:"bytes,10,opt,name=request_conv_id,json=requestConvId,proto3" json:"request_conv_id,omitempty"` // SYSTEM 帧关联的同步请求
+	Retryable     bool                   `protobuf:"varint,11,opt,name=retryable,proto3" json:"retryable,omitempty"`                               // 关联请求允许重试
+	Direct        bool                   `protobuf:"varint,12,opt,name=direct,proto3" json:"direct,omitempty"`                                     // 明确为单聊，可寻址以 g: 开头的历史 UID
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -172,6 +176,34 @@ func (x *Envelope) GetSeq() uint64 {
 	return 0
 }
 
+func (x *Envelope) GetRequestMsgId() string {
+	if x != nil {
+		return x.RequestMsgId
+	}
+	return ""
+}
+
+func (x *Envelope) GetRequestConvId() string {
+	if x != nil {
+		return x.RequestConvId
+	}
+	return ""
+}
+
+func (x *Envelope) GetRetryable() bool {
+	if x != nil {
+		return x.Retryable
+	}
+	return false
+}
+
+func (x *Envelope) GetDirect() bool {
+	if x != nil {
+		return x.Direct
+	}
+	return false
+}
+
 type SendMessageRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Envelope      *Envelope              `protobuf:"bytes,1,opt,name=envelope,proto3" json:"envelope,omitempty"`
@@ -219,8 +251,9 @@ func (x *SendMessageRequest) GetEnvelope() *Envelope {
 type SendMessageResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	MsgId         string                 `protobuf:"bytes,1,opt,name=msg_id,json=msgId,proto3" json:"msg_id,omitempty"`
-	Delivered     bool                   `protobuf:"varint,2,opt,name=delivered,proto3" json:"delivered,omitempty"` // 对方是否在线且推送成功；false 不影响可靠性（已落库，靠 seq 同步兜底）
+	Delivered     bool                   `protobuf:"varint,2,opt,name=delivered,proto3" json:"delivered,omitempty"` // 本次推送至少命中一个网关频道订阅者；单聊只计接收方，群聊计任一成员
 	Seq           uint64                 `protobuf:"varint,3,opt,name=seq,proto3" json:"seq,omitempty"`             // 落库分配的会话级序号；幂等重试返回原 seq
+	Envelope      *Envelope              `protobuf:"bytes,4,opt,name=envelope,proto3" json:"envelope,omitempty"`    // 已提交的消息；首次发送、幂等重试和 SYNC 返回相同字段
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -274,6 +307,13 @@ func (x *SendMessageResponse) GetSeq() uint64 {
 		return x.Seq
 	}
 	return 0
+}
+
+func (x *SendMessageResponse) GetEnvelope() *Envelope {
+	if x != nil {
+		return x.Envelope
+	}
+	return nil
 }
 
 // PushRequest 是 logic→gateway 的推送载荷（M3 起经 Redis Pub/Sub 定向频道传输，
@@ -562,7 +602,7 @@ var File_im_v1_im_proto protoreflect.FileDescriptor
 
 const file_im_v1_im_proto_rawDesc = "" +
 	"\n" +
-	"\x0eim/v1/im.proto\x12\x05im.v1\"\xca\x01\n" +
+	"\x0eim/v1/im.proto\x12\x05im.v1\"\xce\x02\n" +
 	"\bEnvelope\x12\x15\n" +
 	"\x06msg_id\x18\x01 \x01(\tR\x05msgId\x12\"\n" +
 	"\x04type\x18\x02 \x01(\x0e2\x0e.im.v1.MsgTypeR\x04type\x12\x12\n" +
@@ -571,13 +611,19 @@ const file_im_v1_im_proto_rawDesc = "" +
 	"\acontent\x18\x05 \x01(\tR\acontent\x12!\n" +
 	"\ftimestamp_ms\x18\x06 \x01(\x03R\vtimestampMs\x12\x10\n" +
 	"\x03hop\x18\a \x01(\rR\x03hop\x12\x10\n" +
-	"\x03seq\x18\b \x01(\x04R\x03seq\"A\n" +
+	"\x03seq\x18\b \x01(\x04R\x03seq\x12$\n" +
+	"\x0erequest_msg_id\x18\t \x01(\tR\frequestMsgId\x12&\n" +
+	"\x0frequest_conv_id\x18\n" +
+	" \x01(\tR\rrequestConvId\x12\x1c\n" +
+	"\tretryable\x18\v \x01(\bR\tretryable\x12\x16\n" +
+	"\x06direct\x18\f \x01(\bR\x06direct\"A\n" +
 	"\x12SendMessageRequest\x12+\n" +
-	"\benvelope\x18\x01 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\"\\\n" +
+	"\benvelope\x18\x01 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\"\x89\x01\n" +
 	"\x13SendMessageResponse\x12\x15\n" +
 	"\x06msg_id\x18\x01 \x01(\tR\x05msgId\x12\x1c\n" +
 	"\tdelivered\x18\x02 \x01(\bR\tdelivered\x12\x10\n" +
-	"\x03seq\x18\x03 \x01(\x04R\x03seq\"S\n" +
+	"\x03seq\x18\x03 \x01(\x04R\x03seq\x12+\n" +
+	"\benvelope\x18\x04 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\"S\n" +
 	"\vPushRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12+\n" +
 	"\benvelope\x18\x02 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\"\xa4\x01\n" +
@@ -628,22 +674,23 @@ var file_im_v1_im_proto_goTypes = []any{
 	(*SyncResponse)(nil),        // 7: im.v1.SyncResponse
 }
 var file_im_v1_im_proto_depIdxs = []int32{
-	0, // 0: im.v1.Envelope.type:type_name -> im.v1.MsgType
-	1, // 1: im.v1.SendMessageRequest.envelope:type_name -> im.v1.Envelope
-	1, // 2: im.v1.PushRequest.envelope:type_name -> im.v1.Envelope
-	1, // 3: im.v1.Frame.message:type_name -> im.v1.Envelope
-	6, // 4: im.v1.Frame.sync_req:type_name -> im.v1.SyncRequest
-	7, // 5: im.v1.Frame.sync_resp:type_name -> im.v1.SyncResponse
-	1, // 6: im.v1.SyncResponse.messages:type_name -> im.v1.Envelope
-	2, // 7: im.v1.Logic.SendMessage:input_type -> im.v1.SendMessageRequest
-	6, // 8: im.v1.Logic.Sync:input_type -> im.v1.SyncRequest
-	3, // 9: im.v1.Logic.SendMessage:output_type -> im.v1.SendMessageResponse
-	7, // 10: im.v1.Logic.Sync:output_type -> im.v1.SyncResponse
-	9, // [9:11] is the sub-list for method output_type
-	7, // [7:9] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	0,  // 0: im.v1.Envelope.type:type_name -> im.v1.MsgType
+	1,  // 1: im.v1.SendMessageRequest.envelope:type_name -> im.v1.Envelope
+	1,  // 2: im.v1.SendMessageResponse.envelope:type_name -> im.v1.Envelope
+	1,  // 3: im.v1.PushRequest.envelope:type_name -> im.v1.Envelope
+	1,  // 4: im.v1.Frame.message:type_name -> im.v1.Envelope
+	6,  // 5: im.v1.Frame.sync_req:type_name -> im.v1.SyncRequest
+	7,  // 6: im.v1.Frame.sync_resp:type_name -> im.v1.SyncResponse
+	1,  // 7: im.v1.SyncResponse.messages:type_name -> im.v1.Envelope
+	2,  // 8: im.v1.Logic.SendMessage:input_type -> im.v1.SendMessageRequest
+	6,  // 9: im.v1.Logic.Sync:input_type -> im.v1.SyncRequest
+	3,  // 10: im.v1.Logic.SendMessage:output_type -> im.v1.SendMessageResponse
+	7,  // 11: im.v1.Logic.Sync:output_type -> im.v1.SyncResponse
+	10, // [10:12] is the sub-list for method output_type
+	8,  // [8:10] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_im_v1_im_proto_init() }

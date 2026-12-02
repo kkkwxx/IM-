@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,11 +51,12 @@ func TestJWTRoundTripAndRejections(t *testing.T) {
 	}
 }
 
-// fakeUserStore 内存版，保留 ConsumeRefreshToken 的原子消费语义。
+// fakeUserStore 在同一把锁内校验和替换 refresh token。
 type fakeUserStore struct {
-	mu     sync.Mutex
-	users  map[string]*store.User
-	tokens map[string]*store.RefreshToken
+	mu       sync.Mutex
+	users    map[string]*store.User
+	tokens   map[string]*store.RefreshToken
+	writeErr error
 }
 
 func newFakeUserStore() *fakeUserStore {
@@ -80,22 +82,34 @@ func (f *fakeUserStore) GetUserByName(ctx context.Context, username string) (*st
 func (f *fakeUserStore) SaveRefreshToken(ctx context.Context, uid, hash string, exp time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.writeErr != nil {
+		return f.writeErr
+	}
 	f.tokens[hash] = &store.RefreshToken{UID: uid, TokenHash: hash, ExpiresAt: exp}
 	return nil
 }
 
-func (f *fakeUserStore) ConsumeRefreshToken(ctx context.Context, hash string) (*store.RefreshToken, error) {
+func (f *fakeUserStore) RotateRefreshToken(ctx context.Context, hash string, exp time.Time, prepare func(string) (string, error)) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	rt := f.tokens[hash]
 	if rt == nil {
-		return nil, nil
+		return false, nil
 	}
+	if !time.Now().Before(rt.ExpiresAt) {
+		delete(f.tokens, hash)
+		return false, nil
+	}
+	newHash, err := prepare(rt.UID)
+	if err != nil {
+		return false, err
+	}
+	if f.writeErr != nil {
+		return false, f.writeErr
+	}
+	f.tokens[newHash] = &store.RefreshToken{UID: rt.UID, TokenHash: newHash, ExpiresAt: exp}
 	delete(f.tokens, hash)
-	if time.Now().After(rt.ExpiresAt) {
-		return nil, nil
-	}
-	return rt, nil
+	return true, nil
 }
 
 func post(t *testing.T, h *Handlers, path, body string) *httptest.ResponseRecorder {
@@ -165,5 +179,22 @@ func TestLoginRejections(t *testing.T) {
 	}
 	if rec := post(t, h, "/refresh", `{"refresh_token":"nonexistent"}`); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown refresh: want 401, got %d", rec.Code)
+	}
+}
+
+func TestRefreshRetryAfterStoreFailure(t *testing.T) {
+	st := newFakeUserStore()
+	if err := st.SaveRefreshToken(context.Background(), "alice", HashToken("original"), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandlers(st, testSecret)
+	body := `{"refresh_token":"original"}`
+	st.writeErr = errors.New("replacement write failed")
+	if rec := post(t, h, "/refresh", body); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("failed rotation returned %d", rec.Code)
+	}
+	st.writeErr = nil
+	if rec := post(t, h, "/refresh", body); rec.Code != http.StatusOK {
+		t.Fatalf("retry returned %d, want 200", rec.Code)
 	}
 }

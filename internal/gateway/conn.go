@@ -9,16 +9,18 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"im/api/imv1"
+	"im/internal/protocol"
 )
 
 const (
 	writeWait  = 10 * time.Second
 	pongWait   = 60 * time.Second
 	pingPeriod = 30 * time.Second
-	maxMsgSize = 64 << 10
 	sendQueue  = 256
 	rpcTimeout = 3 * time.Second
 )
@@ -68,7 +70,7 @@ func (c *conn) shutdown() {
 func (c *conn) readPump(logic imv1.LogicClient) {
 	defer c.shutdown()
 
-	c.ws.SetReadLimit(maxMsgSize)
+	c.ws.SetReadLimit(protocol.MaxWebSocketFrameBytes)
 	c.ws.SetReadDeadline(time.Now().Add(pongWait))
 	c.ws.SetPongHandler(func(string) error {
 		return c.ws.SetReadDeadline(time.Now().Add(pongWait))
@@ -107,17 +109,31 @@ func (c *conn) handleMessage(logic imv1.LogicClient, env *imv1.Envelope) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
-	resp, err := logic.SendMessage(ctx, &imv1.SendMessageRequest{Envelope: env})
+	req := &imv1.SendMessageRequest{Envelope: env}
+	resp, err := logic.SendMessage(ctx, req)
+	if status.Code(err) == codes.Aborted {
+		// 已关闭的序号不能再写入。复用消息 ID，在同一个 RPC 时间预算内重试一次。
+		resp, err = logic.SendMessage(ctx, req)
+	}
 	cancel()
-	if err != nil {
-		slog.Error("logic.SendMessage failed", "user", c.userID, "err", err)
-		c.trySend(systemFrame(c.userID, "消息发送失败，请重试"))
+	receipt := resp.GetEnvelope()
+	if err != nil || receipt == nil {
+		// 旧 Logic 只返回序号，无法据此确认原消息的内容。
+		retryable := true
+		if err != nil {
+			slog.Error("logic.SendMessage failed", "user", c.userID, "err", err)
+			retryable = canRetryRequest(err)
+		}
+		frame := systemFrame(c.userID, "消息发送失败，已拒绝")
+		if retryable {
+			frame.GetMessage().Content = "消息发送结果待确认"
+		}
+		frame.GetMessage().RequestMsgId = env.MsgId
+		frame.GetMessage().Retryable = retryable
+		c.reply(frame)
 		return
 	}
-	// 发送回执：原消息带上落库 seq 回显，客户端据此推进同步水位。
-	// 离线不再提示——消息已落库，接收方上线后按 seq 同步，属正常路径。
-	env.Seq = resp.Seq
-	c.trySend(&imv1.Frame{Payload: &imv1.Frame_Message{Message: env}})
+	c.reply(&imv1.Frame{Payload: &imv1.Frame_Message{Message: receipt}})
 }
 
 func (c *conn) handleSync(logic imv1.LogicClient, req *imv1.SyncRequest) {
@@ -127,10 +143,32 @@ func (c *conn) handleSync(logic imv1.LogicClient, req *imv1.SyncRequest) {
 	cancel()
 	if err != nil {
 		slog.Error("logic.Sync failed", "user", c.userID, "err", err)
-		c.trySend(systemFrame(c.userID, "同步失败，请重试"))
+		frame := systemFrame(c.userID, "同步失败，无法访问当前会话")
+		frame.GetMessage().RequestConvId = req.ConvId
+		frame.GetMessage().Retryable = canRetryRequest(err)
+		if frame.GetMessage().Retryable {
+			frame.GetMessage().Content = "同步失败，将重试"
+		}
+		c.reply(frame)
 		return
 	}
-	c.trySend(&imv1.Frame{Payload: &imv1.Frame_SyncResp{SyncResp: resp}})
+	c.reply(&imv1.Frame{Payload: &imv1.Frame_SyncResp{SyncResp: resp}})
+}
+
+func canRetryRequest(err error) bool {
+	switch status.Code(err) {
+	case codes.InvalidArgument, codes.AlreadyExists, codes.NotFound, codes.PermissionDenied,
+		codes.Unauthenticated, codes.FailedPrecondition, codes.ResourceExhausted:
+		return false
+	default:
+		return true
+	}
+}
+
+func (c *conn) reply(frame *imv1.Frame) {
+	if !c.trySend(frame) {
+		c.shutdown()
+	}
 }
 
 func (c *conn) writePump() {

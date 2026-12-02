@@ -3,8 +3,6 @@ package route
 import (
 	"context"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -27,16 +25,36 @@ func New(rdb *redis.Client, ttl time.Duration) *Table {
 
 func key(uid string) string { return "route:" + uid }
 
-// 原子完成"写 field + 刷 TTL"；登记与心跳续期复用同一脚本（HSET 幂等覆盖）。
-var registerScript = redis.NewScript(`
-redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-redis.call('EXPIRE', KEYS[1], ARGV[3])
-return 1
+// 心跳和查询都在 Redis 内按同一时钟清除过期 field。一个设备持续续期时，
+// 同一 uid 下崩溃连接留下的 field 也会回收；无活跃设备时整个 key 由 TTL 回收。
+var routesScript = redis.NewScript(`
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local ttl = tonumber(ARGV[1])
+local registering = ARGV[2] ~= nil
+if registering then
+  redis.call('HSET', KEYS[1], ARGV[2], ARGV[3] .. '|' .. now)
+  redis.call('PEXPIRE', KEYS[1], ttl)
+end
+
+local entries = redis.call('HGETALL', KEYS[1])
+local gateways = {}
+for i = 1, #entries, 2 do
+  local gateway, timestamp = string.match(entries[i+1], '^(.+)|(%d+)$')
+  if not timestamp or tonumber(timestamp) <= now - ttl then
+    redis.call('HDEL', KEYS[1], entries[i])
+  elseif not registering then
+    gateways[gateway] = true
+  end
+end
+if registering then return 1 end
+local result = {}
+for gateway in pairs(gateways) do table.insert(result, gateway) end
+return result
 `)
 
 func (t *Table) Register(ctx context.Context, uid, connID, gwAddr string) error {
-	val := gwAddr + "|" + strconv.FormatInt(time.Now().UnixMilli(), 10)
-	return registerScript.Run(ctx, t.rdb, []string{key(uid)}, connID, val, int(t.ttl.Seconds())).Err()
+	return routesScript.Run(ctx, t.rdb, []string{key(uid)}, t.ttl.Milliseconds(), connID, gwAddr).Err()
 }
 
 func (t *Table) Renew(ctx context.Context, uid, connID, gwAddr string) error {
@@ -48,30 +66,11 @@ func (t *Table) Remove(ctx context.Context, uid, connID string) error {
 	return t.rdb.HDel(ctx, key(uid), connID).Err()
 }
 
-// Lookup 返回 uid 的新鲜连接所在 gateway 集合（排序去重）。
-// 过期 field（gateway 崩溃残留）读时过滤——读时自愈，不需要后台清道夫。
-// 不主动 HDEL 过期 field：避免与并发续期竞态；残留量以设备数为界，key 整体 TTL 兜底。
+// Lookup 返回 uid 的有效连接所在 gateway 集合（排序去重）。
 func (t *Table) Lookup(ctx context.Context, uid string) ([]string, error) {
-	all, err := t.rdb.HGetAll(ctx, key(uid)).Result()
+	gws, err := routesScript.Run(ctx, t.rdb, []string{key(uid)}, t.ttl.Milliseconds()).StringSlice()
 	if err != nil {
 		return nil, err
-	}
-	now := time.Now().UnixMilli()
-	seen := make(map[string]struct{})
-	for _, val := range all {
-		i := strings.LastIndex(val, "|")
-		if i <= 0 {
-			continue
-		}
-		ts, err := strconv.ParseInt(val[i+1:], 10, 64)
-		if err != nil || now-ts > t.ttl.Milliseconds() {
-			continue
-		}
-		seen[val[:i]] = struct{}{}
-	}
-	gws := make([]string, 0, len(seen))
-	for gw := range seen {
-		gws = append(gws, gw)
 	}
 	sort.Strings(gws)
 	return gws, nil

@@ -23,12 +23,16 @@ func testStore(t *testing.T) (*Store, string) {
 		t.Fatalf("open store: %v", err)
 	}
 	conv := "test:" + t.Name()
-	clean := func() {
-		s.db.Exec("DELETE FROM messages WHERE conv_id = ?", conv)
-	}
+	clean := func() { cleanMessages(s, conv) }
 	clean()
 	t.Cleanup(func() { clean(); s.Close() })
 	return s, conv
+}
+
+func cleanMessages(s *Store, convID string) {
+	s.db.Exec("DELETE FROM messages WHERE conv_id = ?", convID)
+	s.db.Exec("DELETE FROM message_seq_slots WHERE conv_id = ?", convID)
+	s.db.Exec("DELETE FROM message_sync_watermarks WHERE conv_id = ?", convID)
 }
 
 func msg(convID string, seq int64, msgID string) *Message {
@@ -80,6 +84,25 @@ func TestDuplicateMsgIDIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestMessageIDsUseExactComparison(t *testing.T) {
+	s, conv := testStore(t)
+	ctx := context.Background()
+	ids := []string{"Cafe", "cafe", "café", "cafe\u0301", "Ｃafe"}
+	for i, id := range ids {
+		message := msg(conv, int64(i+1), id)
+		message.Hop = uint32(i + 1)
+		if err := s.InsertMessage(ctx, message); err != nil {
+			t.Fatalf("insert %q: %v", id, err)
+		}
+	}
+	for i, id := range ids {
+		got, err := s.GetByMsgID(ctx, conv, id)
+		if err != nil || got == nil || got.MsgID != id || got.Seq != int64(i+1) || got.Hop != uint32(i+1) {
+			t.Fatalf("lookup %q = %v, %v", id, got, err)
+		}
+	}
+}
+
 func TestDuplicateSeqRejected(t *testing.T) {
 	s, conv := testStore(t)
 	ctx := context.Background()
@@ -113,8 +136,8 @@ func TestListMessagesRangeOrderLimit(t *testing.T) {
 	}
 	// 别的会话的数据不能串进来（第二个会话也要纳入清理，否则 -count=2 残留冲突）
 	other := conv + ":other"
-	s.db.Exec("DELETE FROM messages WHERE conv_id = ?", other)
-	t.Cleanup(func() { s.db.Exec("DELETE FROM messages WHERE conv_id = ?", other) })
+	cleanMessages(s, other)
+	t.Cleanup(func() { cleanMessages(s, other) })
 	if err := s.InsertMessage(ctx, msg(other, 2, "x1")); err != nil {
 		t.Fatal(err)
 	}
@@ -130,5 +153,31 @@ func TestListMessagesRangeOrderLimit(t *testing.T) {
 	got, err = s.ListMessages(ctx, conv, 5, 10)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("caught up: want empty, got %+v err=%v", got, err)
+	}
+}
+
+func TestConversationKeysUseExactComparison(t *testing.T) {
+	s, prefix := testStore(t)
+	ctx := context.Background()
+	if err := s.CheckConversationSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{":a:b：c", ":a：b:c"} {
+		conv := prefix + suffix
+		cleanMessages(s, conv)
+		t.Cleanup(func() { cleanMessages(s, conv) })
+		if err := s.InsertMessage(ctx, msg(conv, 1, "m1")); err != nil {
+			t.Fatalf("distinct conversation key rejected: %v", err)
+		}
+		if _, err := s.settleSequenceBatch(ctx, conv, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, suffix := range []string{":a:b：c", ":a：b:c"} {
+		conv := prefix + suffix
+		rows, err := s.ListSettledMessages(ctx, conv, 0, 10)
+		if err != nil || len(rows) != 1 || rows[0].ConvID != conv {
+			t.Fatalf("conversation %q returned %+v, %v", conv, rows, err)
+		}
 	}
 }

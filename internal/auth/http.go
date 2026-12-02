@@ -16,7 +16,7 @@ type userStore interface {
 	CreateUser(ctx context.Context, username, passwordHash string) error
 	GetUserByName(ctx context.Context, username string) (*store.User, error)
 	SaveRefreshToken(ctx context.Context, uid, tokenHash string, expiresAt time.Time) error
-	ConsumeRefreshToken(ctx context.Context, tokenHash string) (*store.RefreshToken, error)
+	RotateRefreshToken(ctx context.Context, tokenHash string, expiresAt time.Time, prepare func(uid string) (string, error)) (bool, error)
 }
 
 type Handlers struct {
@@ -108,7 +108,10 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
-	pair, err := h.issuePair(r.Context(), u.Username)
+	pair, hash, err := h.newPair(u.Username)
+	if err == nil {
+		err = h.store.SaveRefreshToken(r.Context(), u.Username, hash, time.Now().Add(RefreshTTL))
+	}
 	if err != nil {
 		slog.Error("issue token pair", "err", err)
 		writeErr(w, http.StatusInternalServerError, "issue tokens")
@@ -126,40 +129,36 @@ func (h *Handlers) refresh(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "refresh_token required")
 		return
 	}
-	// 原子消费：旧 token 立即作废（rotation），并发重放只有一个能成功
-	rt, err := h.store.ConsumeRefreshToken(r.Context(), HashToken(body.RefreshToken))
+	var pair *tokenPair
+	ok, err := h.store.RotateRefreshToken(r.Context(), HashToken(body.RefreshToken), time.Now().Add(RefreshTTL), func(uid string) (string, error) {
+		prepared, hash, err := h.newPair(uid)
+		pair = prepared
+		return hash, err
+	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "consume refresh token")
-		return
-	}
-	if rt == nil {
-		writeErr(w, http.StatusUnauthorized, "refresh token invalid or expired")
-		return
-	}
-	pair, err := h.issuePair(r.Context(), rt.UID)
-	if err != nil {
-		slog.Error("issue token pair", "err", err)
+		slog.Error("rotate refresh token", "err", err)
 		writeErr(w, http.StatusInternalServerError, "issue tokens")
+		return
+	}
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "refresh token invalid or expired")
 		return
 	}
 	writeJSON(w, http.StatusOK, pair)
 }
 
-func (h *Handlers) issuePair(ctx context.Context, uid string) (*tokenPair, error) {
+func (h *Handlers) newPair(uid string) (*tokenPair, string, error) {
 	access, err := IssueAccessToken(uid, h.secret, AccessTTL)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	refresh, refreshHash, err := NewRefreshToken()
 	if err != nil {
-		return nil, err
-	}
-	if err := h.store.SaveRefreshToken(ctx, uid, refreshHash, time.Now().Add(RefreshTTL)); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	return &tokenPair{
 		AccessToken:  access,
 		RefreshToken: refresh,
 		ExpiresIn:    int64(AccessTTL.Seconds()),
-	}, nil
+	}, refreshHash, nil
 }

@@ -44,8 +44,8 @@ func TestPublishRoundTrip(t *testing.T) {
 		UserId:   "alice",
 		Envelope: &imv1.Envelope{MsgId: "m1", Seq: 7, From: "bob", To: "alice", Content: "hi"},
 	}
-	if err := NewRedisPublisher(rdb).Publish(ctx, gw, req); err != nil {
-		t.Fatal(err)
+	if count, err := NewRedisPublisher(rdb).Publish(ctx, gw, req); err != nil || count != 1 {
+		t.Fatalf("subscribed channel: count=%d, err=%v", count, err)
 	}
 
 	msg, err := sub.ReceiveMessage(ctx)
@@ -77,8 +77,8 @@ func TestPublishIsTargeted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := NewRedisPublisher(rdb).Publish(ctx, other, &imv1.PushRequest{UserId: "alice"}); err != nil {
-		t.Fatal(err)
+	if count, err := NewRedisPublisher(rdb).Publish(ctx, other, &imv1.PushRequest{UserId: "alice"}); err != nil || count != 0 {
+		t.Fatalf("unsubscribed channel: count=%d, err=%v", count, err)
 	}
 
 	waitCtx, waitCancel := context.WithTimeout(ctx, 300*time.Millisecond)

@@ -17,6 +17,7 @@ import (
 
 	"im/internal/auth"
 	"im/internal/config"
+	"im/internal/group"
 	"im/internal/logic"
 	"im/internal/pubsub"
 	"im/internal/route"
@@ -41,6 +42,10 @@ func main() {
 		os.Exit(1)
 	}
 	defer st.Close()
+	if err := st.CheckConversationSchema(context.Background()); err != nil {
+		slog.Error("check MySQL schema", "err", err)
+		os.Exit(1)
+	}
 
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.Logic.RedisAddr})
 	defer rdb.Close()
@@ -58,15 +63,23 @@ func main() {
 		os.Exit(1)
 	}
 	grpcSrv := grpc.NewServer()
-	logic.Register(grpcSrv, st, alloc, routes, pub)
+	groupSvc := group.NewService(st)
+	logic.Register(grpcSrv, st, alloc, routes, pub, groupSvc)
 
-	// 鉴权 HTTP：register/login/refresh 是一次性请求，与 gRPC 并列暴露
+	// HTTP：/ 走 auth（register/login/refresh），/groups 与 /groups/ 走群管理。
+	// 群路由自带 /groups 前缀，直接挂载，不做 StripPrefix。
+	rootMux := http.NewServeMux()
+	rootMux.HandleFunc("GET /conversations", logic.DirectConversations(st, []byte(cfg.JWTSecret)))
+	groupMux := group.NewHandlers(groupSvc, []byte(cfg.JWTSecret)).Routes()
+	rootMux.Handle("/groups", groupMux)
+	rootMux.Handle("/groups/", groupMux)
+	rootMux.Handle("/", auth.NewHandlers(st, []byte(cfg.JWTSecret)).Routes())
 	httpSrv := &http.Server{
 		Addr:    cfg.Logic.HTTPAddr,
-		Handler: auth.NewHandlers(st, []byte(cfg.JWTSecret)).Routes(),
+		Handler: rootMux,
 	}
 	go func() {
-		slog.Info("auth http started", "addr", cfg.Logic.HTTPAddr)
+		slog.Info("http started", "addr", cfg.Logic.HTTPAddr)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("http serve", "err", err)
 			os.Exit(1)
@@ -74,7 +87,15 @@ func main() {
 	}()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	settlementDone := make(chan struct{})
+	go func() {
+		defer close(settlementDone)
+		runSeqSettlement(ctx, st)
+	}()
+	defer func() {
+		stop()
+		<-settlementDone
+	}()
 	go func() {
 		<-ctx.Done()
 		grpcSrv.GracefulStop()
@@ -87,5 +108,25 @@ func main() {
 	if err := grpcSrv.Serve(lis); err != nil {
 		slog.Error("logic serve", "err", err)
 		os.Exit(1)
+	}
+}
+
+func runSeqSettlement(ctx context.Context, st *store.Store) {
+	const gapGrace = 5 * time.Second
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		more, err := st.SettleSequences(ctx, gapGrace)
+		if err != nil && ctx.Err() == nil {
+			slog.Error("sequence settlement", "err", err)
+		}
+		if more && err == nil {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }

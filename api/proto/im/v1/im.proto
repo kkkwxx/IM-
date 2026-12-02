@@ -15,6 +15,10 @@ message Envelope {
   int64 timestamp_ms = 6;   // logic 填服务器时间；仅展示用，不做排序依据（排序靠 M2 的 seq）
   uint32 hop = 7;           // [M5 预留] agent 防循环跳数，M1 起透传
   uint64 seq = 8;           // 会话级单调递增序号；logic 落库后填写，客户端据此推进同步水位
+  string request_msg_id = 9;   // SYSTEM 帧关联的发送请求
+  string request_conv_id = 10; // SYSTEM 帧关联的同步请求
+  bool retryable = 11;         // 关联请求允许重试
+  bool direct = 12;            // 明确为单聊，可寻址以 g: 开头的历史 UID
 }
 
 enum MsgType {
@@ -35,8 +39,9 @@ message SendMessageRequest {
 
 message SendMessageResponse {
   string msg_id = 1;
-  bool delivered = 2;       // 对方是否在线且推送成功；false 不影响可靠性（已落库，靠 seq 同步兜底）
+  bool delivered = 2;       // 本次推送至少命中一个网关频道订阅者；单聊只计接收方，群聊计任一成员
   uint64 seq = 3;           // 落库分配的会话级序号；幂等重试返回原 seq
+  Envelope envelope = 4;    // 已提交的消息；首次发送、幂等重试和 SYNC 返回相同字段
 }
 
 // PushRequest 是 logic→gateway 的推送载荷（M3 起经 Redis Pub/Sub 定向频道传输，

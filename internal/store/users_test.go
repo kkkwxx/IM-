@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sync"
 	"testing"
@@ -55,13 +56,45 @@ func TestRefreshTokenRotation(t *testing.T) {
 	if err := s.SaveRefreshToken(ctx, uid, "hash1", time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	rt, err := s.ConsumeRefreshToken(ctx, "hash1")
-	if err != nil || rt == nil || rt.UID != uid {
-		t.Fatalf("first consume: %+v err=%v", rt, err)
+	rotate := func(oldHash, newHash string) (bool, error) {
+		return s.RotateRefreshToken(ctx, oldHash, time.Now().Add(time.Hour), func(owner string) (string, error) {
+			if owner != uid {
+				t.Fatalf("replacement owner = %q", owner)
+			}
+			return newHash, nil
+		})
 	}
-	// 旋转后旧 token 立即作废
-	if rt, err := s.ConsumeRefreshToken(ctx, "hash1"); err != nil || rt != nil {
-		t.Fatalf("replay: want (nil,nil), got (%+v,%v)", rt, err)
+	if ok, err := rotate("hash1", "hash2"); !ok || err != nil {
+		t.Fatalf("rotation failed: ok=%v, err=%v", ok, err)
+	}
+	if ok, err := rotate("hash1", "hash3"); ok || err != nil {
+		t.Fatalf("replay: ok=%v, err=%v", ok, err)
+	}
+	if ok, err := rotate("hash2", "hash4"); !ok || err != nil {
+		t.Fatalf("replacement unusable: ok=%v, err=%v", ok, err)
+	}
+}
+
+func TestRotationFailureAllowsRetry(t *testing.T) {
+	s, uid := testUserStore(t)
+	ctx := context.Background()
+	exp := time.Now().Add(time.Hour)
+	for _, hash := range []string{"old", "already-in-use"} {
+		if err := s.SaveRefreshToken(ctx, uid, hash, exp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, prepare := range []func(string) (string, error){
+		func(string) (string, error) { return "", errors.New("signing failed") },
+		func(string) (string, error) { return "already-in-use", nil },
+	} {
+		if ok, err := s.RotateRefreshToken(ctx, "old", exp, prepare); ok || err == nil {
+			t.Fatalf("expected failed rotation: ok=%v, err=%v", ok, err)
+		}
+	}
+	ok, err := s.RotateRefreshToken(ctx, "old", exp, func(string) (string, error) { return "retry", nil })
+	if !ok || err != nil {
+		t.Fatalf("retry failed: ok=%v, err=%v", ok, err)
 	}
 }
 
@@ -72,8 +105,12 @@ func TestRefreshTokenExpired(t *testing.T) {
 	if err := s.SaveRefreshToken(ctx, uid, "hash-exp", time.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if rt, err := s.ConsumeRefreshToken(ctx, "hash-exp"); err != nil || rt != nil {
-		t.Fatalf("expired: want (nil,nil), got (%+v,%v)", rt, err)
+	ok, err := s.RotateRefreshToken(ctx, "hash-exp", time.Now().Add(time.Hour), func(string) (string, error) {
+		t.Fatal("issued replacement for expired token")
+		return "", nil
+	})
+	if ok || err != nil {
+		t.Fatalf("expired: ok=%v, err=%v", ok, err)
 	}
 }
 
@@ -92,12 +129,14 @@ func TestConcurrentRefreshReplay(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rt, err := s.ConsumeRefreshToken(ctx, "hash-race")
+			ok, err := s.RotateRefreshToken(ctx, "hash-race", time.Now().Add(time.Hour), func(string) (string, error) {
+				return "race-winner", nil
+			})
 			if err != nil {
 				t.Errorf("consume: %v", err)
 				return
 			}
-			if rt != nil {
+			if ok {
 				mu.Lock()
 				wins++
 				mu.Unlock()

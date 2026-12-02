@@ -17,19 +17,54 @@ type Message struct {
 	MsgID     string    `db:"msg_id"`
 	Sender    string    `db:"sender"`
 	Content   string    `db:"content"`
+	Hop       uint32    `db:"hop"`
 	CreatedAt time.Time `db:"created_at"`
 }
 
 var (
 	ErrDuplicateMsg = errors.New("duplicate msg_id") // 幂等命中：调用方应查出已有 seq 返回
 	ErrDuplicateSeq = errors.New("duplicate seq")    // 发号异常：seq 重号，正确性防线被触发
+	ErrSeqAborted   = errors.New("sequence already closed")
 )
 
 func (s *Store) InsertMessage(ctx context.Context, m *Message) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO messages (conv_id, seq, msg_id, sender, content, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		m.ConvID, m.Seq, m.MsgID, m.Sender, m.Content, m.CreatedAt)
+	tx, err := s.db.BeginTxx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// 迁移前的序号没有单独的槽位。这里用普通读检查历史上限，发送请求不会锁水位行。
+	var legacySeq int64
+	if err := tx.GetContext(ctx, &legacySeq,
+		`SELECT COALESCE((SELECT legacy_seq FROM message_sync_watermarks WHERE conv_id = ?), 0)`, m.ConvID); err != nil {
+		return err
+	}
+	if m.Seq <= legacySeq {
+		return ErrSeqAborted
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO message_seq_slots (conv_id, seq, aborted) VALUES (?, ?, FALSE)`, m.ConvID, m.Seq); err != nil {
+		var me *mysql.MySQLError
+		if !errors.As(err, &me) || me.Number != 1062 {
+			return err
+		}
+		var aborted bool
+		if err := tx.GetContext(ctx, &aborted,
+			`SELECT aborted FROM message_seq_slots WHERE conv_id = ? AND seq = ?`, m.ConvID, m.Seq); err != nil {
+			return err
+		}
+		if aborted {
+			return ErrSeqAborted
+		}
+		return ErrDuplicateSeq
+	}
+
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO messages (conv_id, seq, msg_id, sender, content, hop, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		m.ConvID, m.Seq, m.MsgID, m.Sender, m.Content, m.Hop, m.CreatedAt)
 	if err != nil {
 		var me *mysql.MySQLError
 		if errors.As(err, &me) && me.Number == 1062 {
@@ -43,14 +78,14 @@ func (s *Store) InsertMessage(ctx context.Context, m *Message) error {
 		}
 		return err
 	}
-	return nil
+	return tx.Commit()
 }
 
 // GetByMsgID 未找到时返回 (nil, nil)。
 func (s *Store) GetByMsgID(ctx context.Context, convID, msgID string) (*Message, error) {
 	var m Message
 	err := s.db.GetContext(ctx, &m,
-		`SELECT id, conv_id, seq, msg_id, sender, content, created_at
+		`SELECT id, conv_id, seq, msg_id, sender, content, hop, created_at
 		 FROM messages WHERE conv_id = ? AND msg_id = ?`, convID, msgID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -61,12 +96,26 @@ func (s *Store) GetByMsgID(ctx context.Context, convID, msgID string) (*Message,
 	return &m, nil
 }
 
-// MaxSeq 返回会话当前最大 seq，空会话返回 0。供发号器初始化用。
+// MaxSeq 返回会话最高已落库或关闭的序号，空会话返回 0。供发号器恢复用。
 func (s *Store) MaxSeq(ctx context.Context, convID string) (int64, error) {
 	var max int64
 	err := s.db.GetContext(ctx, &max,
-		`SELECT COALESCE(MAX(seq), 0) FROM messages WHERE conv_id = ?`, convID)
+		`SELECT GREATEST(
+		   COALESCE((SELECT MAX(seq) FROM message_seq_slots WHERE conv_id = ?), 0),
+		   COALESCE((SELECT settled_seq FROM message_sync_watermarks WHERE conv_id = ?), 0)
+		 )`, convID, convID)
 	return max, err
+}
+
+// ListSettledMessages 只读取已结算前缀，避免客户端的游标越过可能晚提交的消息。
+func (s *Store) ListSettledMessages(ctx context.Context, convID string, since int64, limit int) ([]Message, error) {
+	var ms []Message
+	err := s.db.SelectContext(ctx, &ms,
+		`SELECT id, conv_id, seq, msg_id, sender, content, hop, created_at
+		 FROM messages WHERE conv_id = ? AND seq > ?
+		   AND seq <= COALESCE((SELECT settled_seq FROM message_sync_watermarks WHERE conv_id = ?), 0)
+		 ORDER BY seq ASC LIMIT ?`, convID, since, convID, limit)
+	return ms, err
 }
 
 // ListMessages 游标分页：seq > since 升序取 limit 条。
@@ -74,7 +123,7 @@ func (s *Store) MaxSeq(ctx context.Context, convID string) (int64, error) {
 func (s *Store) ListMessages(ctx context.Context, convID string, since int64, limit int) ([]Message, error) {
 	var ms []Message
 	err := s.db.SelectContext(ctx, &ms,
-		`SELECT id, conv_id, seq, msg_id, sender, content, created_at
+		`SELECT id, conv_id, seq, msg_id, sender, content, hop, created_at
 		 FROM messages WHERE conv_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
 		convID, since, limit)
 	return ms, err

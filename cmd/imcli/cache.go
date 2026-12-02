@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -28,13 +30,13 @@ type Conversation struct {
 type convState struct {
 	data    Conversation
 	pending map[uint64]StoredMsg // seq > 水位+1 的推送暂存区，等 SYNC 补洞后排水
-	syncing bool                 // 每会话最多一个在途 SYNC
 }
 
 type cache struct {
-	dir   string
-	mu    sync.Mutex
-	convs map[string]*convState
+	dir         string
+	environment string // deployment endpoint for pending sends
+	mu          sync.Mutex
+	convs       map[string]*convState
 }
 
 func openCache(dir string) (*cache, error) {
@@ -46,7 +48,21 @@ func openCache(dir string) (*cache, error) {
 
 // convID 含冒号（p:alice:bob），Windows 文件名不允许，统一替换成下划线。
 func (c *cache) path(convID string) string {
-	return filepath.Join(c.dir, strings.ReplaceAll(convID, ":", "_")+".json")
+	name := strings.ReplaceAll(convID, ":", "_") + ".json"
+	if len(name) > 200 || !safeCacheName(name) || strings.Contains(convID, "_") {
+		return filepath.Join(c.dir, "conv-"+cacheKey(convID)+".json")
+	}
+	return filepath.Join(c.dir, name)
+}
+
+func safeCacheName(name string) bool {
+	return filepath.IsLocal(name) && filepath.Base(name) == name &&
+		!strings.ContainsAny(name, "\\/:*?\"<>|") && !strings.HasSuffix(name, " ") && !strings.HasSuffix(name, ".")
+}
+
+func cacheKey(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:])
 }
 
 func (c *cache) get(convID string) *convState {
@@ -56,8 +72,11 @@ func (c *cache) get(convID string) *convState {
 	st := &convState{pending: map[uint64]StoredMsg{}}
 	data, err := os.ReadFile(c.path(convID))
 	if err == nil {
-		if err := json.Unmarshal(data, &st.data); err != nil {
+		var decoded Conversation
+		if err := json.Unmarshal(data, &decoded); err != nil {
 			fmt.Fprintln(os.Stderr, "[cache] 文件损坏，从零开始:", err)
+		} else {
+			st.data = decoded
 		}
 	}
 	c.convs[convID] = st
@@ -91,23 +110,6 @@ func (c *cache) history(convID string) []StoredMsg {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]StoredMsg(nil), c.get(convID).data.Messages...)
-}
-
-func (c *cache) beginSync(convID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	st := c.get(convID)
-	if st.syncing {
-		return false
-	}
-	st.syncing = true
-	return true
-}
-
-func (c *cache) endSync(convID string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.get(convID).syncing = false
 }
 
 func (c *cache) hasPending(convID string) bool {
@@ -154,7 +156,8 @@ func (c *cache) applyPush(convID string, m StoredMsg) (committed []StoredMsg, ne
 	return nil, true
 }
 
-// applySync 整批 upsert：范围查询本身就是覆盖证明，水位直推本批最大 seq，再排水 pending。
+// applySync 合并升序同步结果，水位推进到本批最大 seq，再排水 pending。
+// 服务端只返回已结算前缀，所以不会越过仍可能提交的 seq。
 func (c *cache) applySync(convID string, msgs []StoredMsg) []StoredMsg {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -175,6 +178,8 @@ func (c *cache) applySync(convID string, msgs []StoredMsg) []StoredMsg {
 			delete(st.pending, seq)
 		}
 	}
-	c.save(convID)
+	if len(committed) > 0 {
+		c.save(convID)
+	}
 	return committed
 }

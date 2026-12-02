@@ -14,6 +14,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"im/api/imv1"
@@ -85,6 +87,8 @@ type loopbackLogic struct {
 func (l *loopbackLogic) SendMessage(ctx context.Context, in *imv1.SendMessageRequest, opts ...grpc.CallOption) (*imv1.SendMessageResponse, error) {
 	env := proto.Clone(in.Envelope).(*imv1.Envelope)
 	env.Seq = l.seq.Add(1)
+	env.TimestampMs = time.Now().UnixMilli()
+	env.Direct = true
 	// 模拟真实 fanout：接收方 + 发送方双方扇出（发送设备会收到回执+副本，客户端按 seq 去重）
 	delivered := l.h.deliver(env.To, env)
 	l.h.deliver(env.From, env)
@@ -92,6 +96,7 @@ func (l *loopbackLogic) SendMessage(ctx context.Context, in *imv1.SendMessageReq
 		MsgId:     env.MsgId,
 		Seq:       env.Seq,
 		Delivered: delivered,
+		Envelope:  env,
 	}, nil
 }
 
@@ -150,6 +155,87 @@ func readFrame(t *testing.T, ws *websocket.Conn) *imv1.Frame {
 	return frame
 }
 
+type abortedSequenceLogic struct {
+	imv1.LogicClient
+	firstID string
+}
+
+func (l *abortedSequenceLogic) SendMessage(_ context.Context, req *imv1.SendMessageRequest, _ ...grpc.CallOption) (*imv1.SendMessageResponse, error) {
+	id := req.GetEnvelope().GetMsgId()
+	if l.firstID == "" {
+		l.firstID = id
+		return nil, status.Error(codes.Aborted, "sequence closed")
+	}
+	if id != l.firstID {
+		return nil, status.Error(codes.InvalidArgument, "retry changed msg_id")
+	}
+	env := proto.Clone(req.GetEnvelope()).(*imv1.Envelope)
+	env.Seq = 2
+	return &imv1.SendMessageResponse{MsgId: id, Seq: env.Seq, Envelope: env}, nil
+}
+
+func TestGatewayRetriesClosedSequenceWithSameMessageID(t *testing.T) {
+	s := NewServer(config.Gateway{Addr: "test-gw"}, &abortedSequenceLogic{}, testSecret, newFakeRoutes(), nil)
+	srv := httptest.NewServer(http.HandlerFunc(s.handleWS))
+	t.Cleanup(srv.Close)
+	alice := dialTestClient(t, srv.URL, "alice")
+	sendText(t, alice, "alice", "bob", "retry")
+	if ack := readEnv(t, alice); ack.GetSeq() != 2 || ack.GetMsgId() != "test-retry" {
+		t.Fatalf("expected retry receipt with the original msg_id, got %v", ack)
+	}
+}
+
+type lostSendResponseLogic struct {
+	imv1.LogicClient
+	stored *imv1.Envelope
+}
+
+func (l *lostSendResponseLogic) SendMessage(_ context.Context, req *imv1.SendMessageRequest, _ ...grpc.CallOption) (*imv1.SendMessageResponse, error) {
+	if l.stored == nil {
+		l.stored = proto.Clone(req.GetEnvelope()).(*imv1.Envelope)
+		return nil, status.Error(codes.DeadlineExceeded, "response lost after commit")
+	}
+	if !proto.Equal(l.stored, req.GetEnvelope()) {
+		return nil, status.Error(codes.InvalidArgument, "retry changed the sent message")
+	}
+	env := proto.Clone(l.stored).(*imv1.Envelope)
+	env.Seq = 1
+	return &imv1.SendMessageResponse{MsgId: env.MsgId, Seq: env.Seq, Envelope: env}, nil
+}
+
+type legacyReceiptLogic struct{ imv1.LogicClient }
+
+func (legacyReceiptLogic) SendMessage(_ context.Context, req *imv1.SendMessageRequest, _ ...grpc.CallOption) (*imv1.SendMessageResponse, error) {
+	return &imv1.SendMessageResponse{MsgId: req.GetEnvelope().GetMsgId(), Seq: 42}, nil
+}
+
+func TestGatewayKeepsLegacyReceiptPending(t *testing.T) {
+	s := NewServer(config.Gateway{Addr: "test-gw"}, legacyReceiptLogic{}, testSecret, newFakeRoutes(), nil)
+	srv := httptest.NewServer(http.HandlerFunc(s.handleWS))
+	t.Cleanup(srv.Close)
+	alice := dialTestClient(t, srv.URL, "alice")
+	sendText(t, alice, "alice", "bob", "retry")
+	got := readEnv(t, alice)
+	if got.GetType() != imv1.MsgType_MSG_TYPE_SYSTEM || !got.GetRetryable() || got.GetRequestMsgId() != "test-retry" || got.GetSeq() != 0 {
+		t.Fatalf("legacy response must remain pending, got %v", got)
+	}
+}
+
+func TestGatewayCorrelatesTimeoutWithOriginalMessage(t *testing.T) {
+	s := NewServer(config.Gateway{Addr: "test-gw"}, &lostSendResponseLogic{}, testSecret, newFakeRoutes(), nil)
+	srv := httptest.NewServer(http.HandlerFunc(s.handleWS))
+	t.Cleanup(srv.Close)
+	alice := dialTestClient(t, srv.URL, "alice")
+	sendText(t, alice, "alice", "bob", "retry")
+	if failure := readEnv(t, alice); !failure.GetRetryable() || failure.GetRequestMsgId() != "test-retry" {
+		t.Fatalf("timeout should identify the original message and allow retry, got %v", failure)
+	}
+	sendText(t, alice, "alice", "bob", "retry")
+	if ack := readEnv(t, alice); ack.GetSeq() != 1 || ack.GetMsgId() != "test-retry" {
+		t.Fatalf("retry should receive the original receipt, got %v", ack)
+	}
+}
+
 func TestEndToEndSingleChat(t *testing.T) {
 	s := NewServer(config.Gateway{Addr: "test-gw"}, nil, testSecret, newFakeRoutes(), nil)
 	s.logic = &loopbackLogic{h: s.hub}
@@ -164,14 +250,14 @@ func TestEndToEndSingleChat(t *testing.T) {
 	if got.From != "alice" || got.Content != "hello bob" || got.Type != imv1.MsgType_MSG_TYPE_TEXT {
 		t.Fatalf("bob got %+v", got)
 	}
-	if got.Seq == 0 {
-		t.Fatal("pushed message must carry seq")
+	if got.Seq == 0 || got.TimestampMs == 0 || !got.Direct {
+		t.Fatalf("pushed message must carry committed fields: %v", got)
 	}
 	// M3 多端同步：发送设备收到本地回执 + 扇出副本，两帧同 msg_id 同 seq（客户端按 seq 去重）
 	for i := range 2 {
 		echo := readEnv(t, alice)
-		if echo.From != "alice" || echo.MsgId != got.MsgId || echo.Seq != got.Seq {
-			t.Fatalf("alice echo %d should carry her message with same seq, got %+v", i, echo)
+		if !proto.Equal(echo, got) {
+			t.Fatalf("alice echo %d = %v, want committed %v", i, echo, got)
 		}
 	}
 
@@ -252,8 +338,8 @@ func TestHandshakeRejectsInvalidToken(t *testing.T) {
 	base := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
 
 	for _, u := range []string{
-		base,                       // 无 token
-		base + "?token=garbage",    // 非法格式
+		base,                    // 无 token
+		base + "?token=garbage", // 非法格式
 		base + "?token=" + testToken(t, "alice") + "x", // 篡改签名
 	} {
 		_, resp, err := websocket.DefaultDialer.Dial(u, nil)

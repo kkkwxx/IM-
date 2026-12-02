@@ -94,11 +94,14 @@ func TestRemoveOnlyOwnField(t *testing.T) {
 	}
 }
 
-// gateway 崩溃残留：field 时间戳超过 TTL → 读时过滤，不需要后台清道夫。
+// 查询清理已过期或格式损坏的 field，并保留活跃设备。
 func TestStaleAndMalformedFieldsFiltered(t *testing.T) {
 	tb, rdb, uid := testTable(t)
 	ctx := context.Background()
 
+	if err := tb.Register(ctx, uid, "alive", "gw-1"); err != nil {
+		t.Fatal(err)
+	}
 	stale := time.Now().Add(-DefaultTTL - time.Second).UnixMilli()
 	if err := rdb.HSet(ctx, key(uid),
 		"dead", "gw-dead|"+strconv.FormatInt(stale, 10),
@@ -107,11 +110,11 @@ func TestStaleAndMalformedFieldsFiltered(t *testing.T) {
 	).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.Register(ctx, uid, "alive", "gw-1"); err != nil {
-		t.Fatal(err)
-	}
 	if got := lookupJoined(t, tb, uid); got != "gw-1" {
 		t.Fatalf("stale/malformed fields must be filtered, got %q", got)
+	}
+	if n, err := rdb.HLen(ctx, key(uid)).Result(); n != 1 || err != nil {
+		t.Fatalf("expected only the live field to remain, got %d, err=%v", n, err)
 	}
 }
 
@@ -148,6 +151,32 @@ func TestRenewRefreshesTimestampAndTTL(t *testing.T) {
 	}
 	if ttl <= 0 || ttl > DefaultTTL {
 		t.Fatalf("key TTL must be in (0, %v], got %v", DefaultTTL, ttl)
+	}
+}
+
+func TestRenewPrunesStaleFieldsWithoutLookup(t *testing.T) {
+	tb, rdb, uid := testTable(t)
+	ctx := context.Background()
+	if err := tb.Register(ctx, uid, "live", "gw-live"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rdb.HSet(ctx, key(uid), "dead", "gw-dead|1", "renewing", "gw-old|1").Err(); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, id := range []string{"live", "renewing"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := tb.Renew(ctx, uid, id, "gw-live"); err != nil {
+				t.Errorf("renew %s: %v", id, err)
+			}
+		}()
+	}
+	wg.Wait()
+	fields, err := rdb.HGetAll(ctx, key(uid)).Result()
+	if err != nil || len(fields) != 2 || fields["live"] == "" || fields["renewing"] == "" {
+		t.Fatalf("expected only both renewed fields, got %v, err=%v", fields, err)
 	}
 }
 

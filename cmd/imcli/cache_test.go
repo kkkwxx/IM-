@@ -172,20 +172,6 @@ func TestCorruptCacheFileStartsFresh(t *testing.T) {
 	}
 }
 
-func TestSyncInFlightGuard(t *testing.T) {
-	c := testCache(t)
-	if !c.beginSync("p:a:b") {
-		t.Fatal("first beginSync should win")
-	}
-	if c.beginSync("p:a:b") {
-		t.Fatal("second beginSync must be rejected while in flight")
-	}
-	c.endSync("p:a:b")
-	if !c.beginSync("p:a:b") {
-		t.Fatal("beginSync after endSync should win")
-	}
-}
-
 func TestConversationIDMatchesServer(t *testing.T) {
 	if got := conversationID("bob", "alice"); got != "p:alice:bob" {
 		t.Fatalf("conversationID = %q, want p:alice:bob", got)
@@ -195,15 +181,26 @@ func TestConversationIDMatchesServer(t *testing.T) {
 	}
 }
 
+func TestInvalidCacheShapeDoesNotKeepWatermark(t *testing.T) {
+	c := testCache(t)
+	const convID = "p:alice:bob"
+	if err := os.WriteFile(c.path(convID), []byte(`{"watermark":42,"messages":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c.watermark(convID) != 0 || len(c.history(convID)) != 0 {
+		t.Fatal("invalid cached history should start from a zero watermark")
+	}
+}
+
 func TestBackoffCapsAndJitterBounds(t *testing.T) {
 	d := time.Second
 	for i := 0; i < 10; i++ {
-		d = nextBackoff(d)
+		d = nextBackoff(d, backoffMax)
 	}
 	if d != backoffMax {
 		t.Fatalf("backoff = %v, want cap %v", d, backoffMax)
 	}
-	if nextBackoff(backoffMax) != backoffMax {
+	if nextBackoff(backoffMax, backoffMax) != backoffMax {
 		t.Fatal("backoff must stay at cap")
 	}
 	for i := 0; i < 200; i++ {

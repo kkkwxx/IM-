@@ -55,6 +55,15 @@ func (s *Store) GetUserByName(ctx context.Context, username string) (*User, erro
 	return &u, nil
 }
 
+func (s *Store) FindUID(ctx context.Context, username string) (string, error) {
+	var uid string
+	err := s.db.GetContext(ctx, &uid, `SELECT username FROM users WHERE username = ?`, username)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return uid, err
+}
+
 func (s *Store) SaveRefreshToken(ctx context.Context, uid, tokenHash string, expiresAt time.Time) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO refresh_tokens (uid, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?)`,
@@ -62,13 +71,12 @@ func (s *Store) SaveRefreshToken(ctx context.Context, uid, tokenHash string, exp
 	return err
 }
 
-// ConsumeRefreshToken 原子地"校验并作废"：事务内行锁读取，未过期则删除并返回。
-// 旋转必须原子——否则两个并发 refresh 都读到同一行，旧 token 被用两次（重放窗口）。
-// 不存在/已过期/已消费均返回 (nil, nil)。
-func (s *Store) ConsumeRefreshToken(ctx context.Context, tokenHash string) (*RefreshToken, error) {
+// RotateRefreshToken 持行锁签发新凭据，事务提交后旧哈希才失效。
+// prepare 仅在旧 token 有效时调用，返回新 refresh token 的哈希。
+func (s *Store) RotateRefreshToken(ctx context.Context, tokenHash string, expiresAt time.Time, prepare func(uid string) (string, error)) (bool, error) {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	defer tx.Rollback()
 
@@ -77,22 +85,28 @@ func (s *Store) ConsumeRefreshToken(ctx context.Context, tokenHash string) (*Ref
 		`SELECT id, uid, token_hash, expires_at, created_at
 		 FROM refresh_tokens WHERE token_hash = ? FOR UPDATE`, tokenHash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return false, nil
 	}
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	if time.Now().After(rt.ExpiresAt) {
+	if !time.Now().Before(rt.ExpiresAt) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_tokens WHERE id = ?`, rt.ID); err != nil {
-			return nil, err
+			return false, err
 		}
-		return nil, tx.Commit()
+		return false, tx.Commit()
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_tokens WHERE id = ?`, rt.ID); err != nil {
-		return nil, err
+	newHash, err := prepare(rt.UID)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE refresh_tokens SET token_hash = ?, expires_at = ?, created_at = ? WHERE id = ?`,
+		newHash, expiresAt, time.Now(), rt.ID); err != nil {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return false, err
 	}
-	return &rt, nil
+	return true, nil
 }

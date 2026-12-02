@@ -37,10 +37,29 @@ func testAllocator(t *testing.T) (*Allocator, *redis.Client, *store.Store, strin
 	clean := func() {
 		rdb.Del(context.Background(), key)
 		st.DB().Exec("DELETE FROM messages WHERE conv_id = ?", conv)
+		st.DB().Exec("DELETE FROM message_seq_slots WHERE conv_id = ?", conv)
+		st.DB().Exec("DELETE FROM message_sync_watermarks WHERE conv_id = ?", conv)
 	}
 	clean()
 	t.Cleanup(func() { clean(); rdb.Close(); st.Close() })
 	return NewAllocator(rdb, st), rdb, st, conv
+}
+
+func TestRebaseAdvancesOnlyWhenRedisIsBehind(t *testing.T) {
+	a, rdb, st, conv := testAllocator(t)
+	ctx := context.Background()
+	insert(t, st, conv, 12)
+	for _, tc := range []struct{ current, want int64 }{{8, 13}, {19, 20}} {
+		if err := rdb.Set(ctx, "seq:"+conv, tc.current, 0).Err(); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Rebase(ctx, conv); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := a.Alloc(ctx, conv); err != nil || got != tc.want {
+			t.Fatalf("after rebasing Redis seq %d: alloc=%d err=%v, want %d", tc.current, got, err, tc.want)
+		}
+	}
 }
 
 func insert(t *testing.T, st *store.Store, conv string, seq int64) {
