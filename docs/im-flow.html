@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IM 消息内核 · 流程图解</title>
+<style>
+:root{--ink:#182e41;--muted:#526778;--line:#d7e2e7;--blue:#245caa;--green:#007969;--amber:#99510b;--paper:#fff}
+*{box-sizing:border-box}body{margin:0;background:#f3f6f6;color:var(--ink);font:16px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}button,select{font:inherit;cursor:pointer}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #e88b37;outline-offset:3px}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}aside{position:fixed;inset:0 auto 0 0;width:228px;background:#142d40;color:white;overflow:auto;padding:32px 17px}aside strong{display:block;font-size:22px;padding-left:12px}aside small{color:#9dc0cf;padding-left:12px}nav{margin-top:28px}nav a{display:flex;align-items:center;gap:13px;padding:11px 12px;color:#dbe6ec;border-radius:7px;font-size:15px;margin:2px 0}nav a:hover{background:#234258;text-decoration:none}nav a[aria-current]{background:#28516a;color:white;box-shadow:inset 3px 0 #65ded0}nav em,.kicker,.idx,code{font-family:Consolas,monospace}nav em{font-style:normal;color:#84dacc}
+main{margin-left:228px;padding:32px clamp(24px,4vw,68px) 52px}article{max-width:1110px;margin:auto}header{margin-bottom:20px}.kicker{font-size:14px;letter-spacing:.07em;color:var(--green);font-weight:bold}h1{margin:6px 0;font-size:clamp(25px,2.45vw,38px);line-height:1.35}p{margin:0}header p,.muted{color:var(--muted)}h2{font-size:19px;margin:22px 0 10px}.panel{background:white;border:1px solid var(--line);border-radius:15px;overflow:hidden;box-shadow:0 4px 16px #182e4107}.scroll{overflow-x:auto}.map{display:block;width:100%;min-width:770px}.map a:hover rect,.map a:focus rect{stroke-width:3}.map text{text-anchor:middle;fill:var(--ink)}.map a:hover{text-decoration:none}
+.band,footer,.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.band{padding:12px 20px;border-bottom:1px solid var(--line);color:var(--muted);font-size:14px}.band strong{color:var(--ink);font-size:16px}.note{background:#e5f3ef;border-left:4px solid var(--green);margin:18px 0;padding:14px 18px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.tile{background:white;border:1px solid var(--line);border-radius:10px;padding:15px 18px}.tile b{display:block;margin-bottom:5px;color:var(--green)}.tile p{font-size:15px}code{font-size:.96em;color:#244d70;overflow-wrap:anywhere}footer{border-top:1px solid var(--line);margin-top:24px;padding-top:18px;font-weight:600}.source{margin-top:18px;font-size:14px}.source summary,summary{cursor:pointer}.source a{display:block;margin:5px 0;overflow-wrap:anywhere}
+button{background:white;color:var(--ink);border:1px solid #bacdd6;border-radius:7px;padding:5px 13px}button:hover:not(:disabled){border-color:var(--green);background:#eff8f5}button:disabled{cursor:default;opacity:.45}.mobile{display:none}
+.flow{position:relative;padding:10px 18px 18px}.flow details{position:relative;margin-top:9px;padding-left:49px}.flow details:not(:last-child):before{content:'';position:absolute;left:17px;top:35px;bottom:-13px;width:2px;background:#a3bccc}.flow details:not(:last-child):after{content:'';position:absolute;left:14px;bottom:-9px;border:solid #6c89a1;border-width:0 2px 2px 0;width:6px;height:6px;transform:rotate(45deg)}
+.flow summary{list-style:none;border-radius:9px;border:1px solid var(--line);padding:10px 36px 10px 16px;display:grid;grid-template-columns:minmax(200px,31%) 1fr;align-items:center;gap:8px;line-height:1.5}.flow summary:after{content:'＋';position:absolute;right:12px;color:var(--muted)}.flow details[open] summary:after{content:'−'}.flow details[open] summary,.flow summary:hover{background:#f2f7fa;border-color:#96b5ca}.idx{position:absolute;top:5px;left:0;border-radius:50%;width:36px;height:36px;display:grid;place-items:center;background:#e8eff6;color:var(--blue);font-weight:bold}.actor{font-size:14px;font-weight:600;color:var(--blue)}.flow details p{padding:10px 16px 6px;color:var(--muted)}.branch summary{background:#fff9ef}.branch .actor,.branch .idx{color:var(--amber)}.branch .idx{background:#fbeaca}
+.fork{padding:16px 20px;text-align:center}.root{display:inline-block;border-radius:8px;padding:9px 26px;background:var(--ink);color:white}.lanes{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:14px}.lane{text-align:left;border:1px solid var(--line);border-top:3px solid var(--green);padding:14px;border-radius:8px}.lane b{color:var(--green)}.lane p{font-size:15px}.lane p+p:before{content:"↓";display:block;color:var(--green)}.split{display:block;width:100%;height:36px}
+.controls{padding:16px 22px}.controls button:last-child{background:var(--blue);color:white}.walk{padding:0 22px 22px}.walk h2{margin:4px 0}.track{display:flex;gap:5px;margin-bottom:18px}.track button{flex:1;padding:4px}.track button[aria-current]{background:#146957;color:white}.ledger{margin:14px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:8px}.ledger div{padding:10px 14px;border-radius:7px;background:#f1f5f7}.ledger dt{font-size:14px;color:var(--muted)}.ledger dd{margin:0;font-weight:600}.ledger .changed{background:#dbf1eb;box-shadow:inset 3px 0 var(--green)}
+@media(max-width:1020px){aside{display:none}.mobile{display:block;position:sticky;top:0;background:#142d40;padding:10px 16px;color:white;z-index:2}.mobile select{color:var(--ink);border-radius:6px;padding:4px}.mobile label{display:flex;justify-content:space-between;align-items:center}main{margin:0;padding:22px 18px}}
+@media(max-width:720px){.flow summary,.lanes{grid-template-columns:1fr}.flow summary{gap:2px}.flow{padding:6px 10px 14px}.flow details{padding-left:42px}.split{display:none}.lanes{margin-top:14px}.band,.controls{padding:12px}.ledger{grid-template-columns:1fr}.walk{padding:4px 12px 16px}.map{min-width:770px}.scroll:before{display:block;content:'左右滑动查看全图';font-size:13px;padding-left:16px;color:var(--muted)}}
+</style></head><body>
+<aside><strong>IM 消息内核</strong><small>项目流程图解</small><nav id="nav"></nav></aside>
+<div class="mobile"><label>IM 消息内核 <select id="choose" aria-label="选择章节"></select></label></div>
+<main><article id="page"></article></main>
+<script>
+const titles=['总架构','登录与建连','发送与落库','推送与回执','序号结算','接收与同步','离线会话发现','失败与重试','群聊与权限','逐步演练']
+const num=i=>String(i).padStart(2,'0')
+const link=(i,t=titles[i])=>'<a href="#'+i+'">'+t+'</a>'
+const tiles=rows=>'<div class="grid">'+rows.map(([t,p])=>'<div class="tile"><b>'+t+'</b><p>'+p+'</p></div>').join('')+'</div>'
+const note=t=>'<div class="note">'+t+'</div>'
+function flow(title,rows){
+return '<section class="panel"><div class="band"><strong>'+title+'</strong><button class="expand">展开全部细节</button></div><div class="flow">'+rows.map(([who,step,detail],j)=>'<details'+(who.startsWith('?')?' class="branch"':'')+'><summary><span class="idx">'+(j+1)+'</span><span class="actor">'+who.replace(/^\?/,'◇ ')+'</span><b>'+step+'</b></summary><p>'+detail+'</p></details>').join('')+'</div></section>'
+}
+function fork(root,lanes){
+const n=lanes.length
+const paths=lanes.map((_,i)=>{const x=(i+.5)*600/n;return '<path d="M300 0 V14 H'+x+' V34 m-5 -5 l5 5 5 -5" fill="none" stroke="#547487" stroke-width="1.5"/>'}).join('')
+return '<div class="panel fork"><strong class="root">'+root+'</strong><svg class="split" viewBox="0 0 600 36" preserveAspectRatio="none" aria-hidden="true">'+paths+'</svg><div class="lanes" style="--n:'+n+'">'+lanes.map(([label,...rows])=>'<div class="lane"><b>'+label+'</b>'+rows.map(s=>'<p>'+s+'</p>').join('')+'</div>').join('')+'</div></div>'
+}
+function architecture(){
+const blue='#245caa',green='#007969'
+function node(x,y,i,name,lines,db=false){
+return '<a href="#'+i+'" aria-label="'+name+' · '+titles[i]+'"><rect x="'+(x-105)+'" y="'+y+'" width="210" height="114" rx="14" fill="'+(db?'#e9f6f2':'#edf3fb')+'" stroke="'+(db?green:blue)+'"/><text x="'+x+'" y="'+(y+34)+'" font-size="23" font-weight="700">'+name+'</text>'+lines.map((s,k)=>'<text x="'+x+'" y="'+(y+65+k*25)+'" font-size="16">'+s+'</text>').join('')+'</a>'
+}
+function edge(d,id,x,y,label,both=false){
+return '<path fill="none" stroke-width="2" stroke="'+(id==='b'?blue:green)+'" d="'+d+'" marker-end="url(#'+id+')" '+(both?'marker-start="url(#'+id+')"':'')+'/>'+'<text x="'+x+'" y="'+y+'" font-size="16">'+label+'</text>'
+}
+return '<div class="panel"><div class="band"><strong>进程与存储</strong>点选模块进入详图 · 单箭头指向被调用方，双箭头表示双方均可发起</div><div class="scroll"><svg class="map" viewBox="0 0 990 450" aria-label="IM 总架构"><defs>'+
+['b','g'].map((k,i)=>'<marker id="'+k+'" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10z" fill="'+(i?green:blue)+'"/></marker>').join('')+'</defs>'+
+edge('M140 83 V46 H850 V83','b',495,32,'HTTP · 登录、查私聊、管理群组')+
+edge('M245 140 H390','b',317,126,'WebSocket',true)+edge('M600 140 H745','b',673,126,'gRPC')+
+edge('M495 197 V310','g',415,257,'登记 / 订阅推送',true)+edge('M775 197 V267 H558 V310','g',660,252,'发号、查路由、发布')+edge('M875 197 V310','g',921,257,'SQL')+
+node(140,83,1,'网页客户端',['Alice 或 Bob 的设备','本地历史、水位、待确认'])+
+node(495,83,3,'Gateway',['持有 WebSocket 连接','本地 Hub 按账号转发'])+
+node(850,83,2,'Logic',['校验、查重、存储、同步','另有后台结算任务'])+
+node(495,310,3,'Redis',['序号计数器、在线路由','Pub/Sub 定向通知'],true)+
+node(850,310,4,'MySQL',['正文、号位、结算水位','账号、凭证、群成员'],true)+
+'<text x="173" y="345" font-size="18" font-weight="600">Alice 和 Bob 可以连不同网关</text><text x="173" y="379" font-size="16">每台网关订阅自己的 Redis 频道</text></svg></div></div>'
+}
+const chapters=[
+['一条消息会经过哪些模块？','从 Alice 给 Bob 发一句“你好”开始。先看谁负责什么，再顺着一次发送往下走。',architecture()+
+'<h2>沿着消息走一遍</h2>'+tiles([
+['Alice 怎么发出去？',link(1)+' → '+link(2)+' → '+link(3)],
+['Bob 怎么补回来？',link(4)+' → '+link(6)+' → '+link(5)],
+['遇到特殊情况呢？',link(7)+' · '+link(8)+' · '+link(9,'演练缺号与补拉')]])+
+note('读图时区分三件事。<b>提交</b>说明这一条消息已经保存。<b>结算</b>说明某个序号及之前的每个号都有了结果。<b>接收</b>发生在某台设备上，每台设备进度独立。'), 'web/src/Workspace.tsx web/src/chat.ts cmd/logic/main.go cmd/gateway/main.go api/proto/im/v1/im.proto'],
+['Alice 怎么进入网页聊天？','新用户先在注册页创建账号，成功后回到登录页。注册只返回 UID。已有账号从下面第一步开始。',flow('从登录页到聊天窗口',[
+['?浏览器 → Logic','恢复标签页登录态，或用密码登录','同一标签页刷新后，AuthSession 从 sessionStorage 恢复账号与凭证。没有登录态时提交 POST /api/login。Vite 把 /api/ 下的 HTTP 请求转给 Logic，去掉 /api 前缀。'],
+['Workspace → IndexedDB','按环境和账号读取本地会话','ChatSession 恢复历史、同步水位、草稿和待确认项。私聊可以先展示；群聊等群列表确认成员资格后才显示。'],
+['浏览器 → Logic 与 Gateway','并行刷新列表、建立实时连接','HTTP 拉私聊和群列表，见 '+link(6)+'。WebSocket 携带 access token 经 /ws 连 Gateway。两个操作都先请求可用凭证。Gateway 验签并取得 UID。'],
+['Gateway → Hub → Redis','给连接分配 connID，登记两处路由','Hub 持有本机的 UID → 连接集合。Redis 的 route:{uid} 记录 connID → 网关实例标识与续期时间。Redis 登记失败，网关撤销本地登记并断开。'],
+['浏览器 → Gateway','选中会话后发 SYNC','连接就绪且有选中会话时，按该会话的水位补拉。未选中时也能收到在线推送。切换聊天复用同一条连接。']
+])+ '<h2>三份数据分别存在哪里？</h2>'+tiles([['sessionStorage · 当前标签页','保存 UID、access token、refresh token 和访问凭证到期时间。退出登录清除登录态。'],['IndexedDB · 同源标签页共享','按环境、账号和会话分开保存聊天数据。退出登录后保留，重新登录可恢复。'],['MySQL · 服务端','保存密码哈希和 refresh token 哈希。access token 有效期 2 小时，refresh token 为 30 天。']])+
+'<h2>何时续期或重连？</h2>'+tiles([['网页续期','HTTP 请求或建连取凭证时，若 access token 剩余 ≤ 30 秒，就调用 /api/refresh。并行请求共享一次续期。成功后替换两枚 token，旧 refresh token 失效。续期返回 401 时回到登录页。'],['Gateway 维护连接','路由每 10 秒续期，TTL 为 30 秒。每 30 秒发 Ping，握手时完成身份认证。'],['网页重连','断线后等待 1 秒起步，基准延迟逐次翻倍至 15 秒，另加最多 25% 随机延迟。连上后重置延迟、刷新列表并补拉选中的会话。']]),'web/src/AuthScreen.tsx web/src/auth.ts web/src/chat.ts web/vite.config.ts internal/auth/http.go internal/store/users.go internal/gateway/server.go internal/route/route.go'],
+['Alice 按下回车后，谁给消息编号？','先固定消息身份，再申请会话内的排序号。一次重试可以保留身份，同时换一个排序号。',tiles([
+['msg_id · 哪条消息','浏览器随机生成 16 位十六进制 ID。重试复用原 ID，数据库以会话和 ID 联合去重。'],
+['conv_id · 哪段会话','单聊将双方 UID 排序，例如 p:alice:bob。含冒号的 UID 用 p2 编码。群聊使用 g:群ID。'],
+['seq · 排在第几','Logic 向 Redis 为当前会话领号。不同会话各自从 1 开始。']])+'<h2>首次发送的执行顺序</h2>'+flow('从上往下读 · ◇ 表示有分支',[
+['Alice · 浏览器','生成 msg_id，先提交 IndexedDB 事务','将待确认项写入 rows，只清除与本次发送匹配的草稿。事务完成后才编码为 Protobuf Frame，经 WebSocket 发出。保存失败会提示并停止发送。'],
+['Alice → Gateway → Logic','WebSocket 发消息，网关调用 SendMessage','网关把 From 改为握手时的 UID，再发起 gRPC。Logic 校验消息，推导会话并核对对端 UID 或群权限。'],
+['?Logic → MySQL','按 (conv_id, msg_id) 查重','命中且发送者、正文相同，直接返回原消息，结束这次调用。字段冲突则拒绝。只有查不到时才往下走。'],
+['Logic → Redis','原子递增计数器，取得 seq','计数器丢失时先读 MySQL 的持久化最高号，再初始化并递增。Redis 发号独立于 MySQL 事务。'],
+['?Logic → MySQL','事务内先写成功号位，再写消息正文，最后提交','先检查旧库历史上限。号位写进 message_seq_slots，正文写进 messages。事务回滚时两项一起撤销，Redis 已领的号仍被消耗。并发重试撞消息唯一键时，重新查出胜出的记录。']
+])+note('到这里，这条消息已经持久化。接下来同时关注 '+link(3,'发送请求后半段')+' 和 '+link(4,'独立运行的结算任务')+'。'),'web/src/protocol.ts web/src/cache.ts internal/protocol/conversation.go internal/logic/service.go internal/seq/allocator.go internal/store/messages.go'],
+['提交后，Bob 和 Alice 谁先收到？','首次发送的调用顺序固定，两个设备实际收到消息的顺序可以不同。',fork('MySQL 提交成功',[
+['发送请求继续执行','Logic 查在线路由并尝试发布','发布尝试结束，返回 gRPC 响应','Gateway 给 Alice 发落库回执'],
+['后台独立运行','Logic 扫描待结算号位','推进会话的 settled_seq','已结算的正文可供 SYNC 查询']
+])+'<h2>放大发布动作</h2>'+flow('在线通知怎样到达设备',[
+['Logic → Redis 路由','依次查 Bob 和 Alice 各在哪些网关','同一账号的多个设备可以分布在多台网关。按网关去重，离线账号可能查不到路由。'],
+['Logic → Redis Pub/Sub','向 push:gw-1 等实例频道 发布目标 UID 和消息','这是主动推送。单聊的 Delivered=true 表示面向 Bob 的某次发布至少有一个订阅者。订阅数无法证明设备收到或用户已读。'],
+['Redis → Gateway → 设备','订阅网关查本地 Hub，转给该账号的各条连接','网关将帧放入每条连接的发送队列，再由写循环发出。队列满时断开慢连接。Logic 返回回执前无需等待设备实际接收。']
+])+note('Alice 的发送设备可能收到两份相同消息，一份来自推送，一份来自回执，按会话和 seq 去重。发布失败后，只要 RPC 和连接仍正常，Alice 仍可收到回执。Bob 可以通过 '+link(5,'SYNC')+' 补齐。'),'internal/logic/service.go internal/pubsub/pubsub.go internal/gateway/server.go internal/gateway/hub.go internal/gateway/conn.go'],
+['已经存了 11，为什么还要等 10？','两次发送可以并发。Redis 按次序发出 10、11，MySQL 的两个事务却可能先提交 11。',tiles([
+['Redis 计数器 = 11','已经发到 11。单凭这个数无法知道哪些事务提交了。'],
+['服务端 settled_seq = 9','直到 9 的每个号都有结果。11 有正文，10 的结果还未知。'],
+['Bob 的本地水位 = 9','这台设备已覆盖到 9。此时收到单条推送 11，可显示，水位仍为 9。']])+
+'<h2>后台怎么判断可以越过 10？</h2>'+flow('Logic 后台 → MySQL',[
+['后台任务','扫描有待结算号位的会话','空闲约每 250 毫秒扫描一次，批次满时可立即继续。每个会话每批最多推进 128 个序号。客户端发起 SYNC 时只查当前结果。'],
+['MySQL 事务','锁本会话的水位行，从 9 的下一个号开始查','按序读 message_seq_slots。连续有号位就向前走。普通发送事务写自己的号位，无需争用这把水位行锁。'],
+['?缺号分支','看 10 后面最近的已落库号位 11','从 11 的号位 created_at 计时。未满 5 秒就停在缺口前，之后由后台再扫描。没有更高号位时也不会凭空作废。多个缺口按相同规则逐段处理。'],
+['?满 5 秒','尝试为 10 插入废号，再提交结算进度','成功号位和废号共用主键 (conv_id, seq)。如有并发写入，要等竞争结果；事务回滚或任务超时可在下一轮重试。']
+])+'<h2>同一个主键只能有一个结果</h2>'+fork('迟到的发送事务与结算事务竞争 10',[
+['成功号位先提交','后台保留原记录。水位到 11 后，SYNC 可读到 10、11。'],
+['废号先提交','后台把水位推进到 11。原发送写 10 会被拒绝，Logic 校正计数后返回 Aborted，网关可用原 ID 重试领新号。']
+]),'cmd/logic/main.go internal/store/settlement.go internal/store/messages.go internal/seq/allocator.go'],
+['Bob 什么时候能推进本地水位？','先判断收到的是单条消息，还是一页有顺序保证的同步结果。两者给出的信息不同。',fork('当前会话的本地水位为 9',[
+['单条推送或回执','按 seq 合并、排序并展示。收到 10 时接上已有的 11。','先收到 11 可以显示并保存，水位仍是 9。当前选中的会话遇到缺口会尝试 SYNC。'],
+['SYNC 返回的一页','若从 9 拉到的第一条就是 11，服务端已确认这段范围内没有可补的 10。','合并正文，推进到本页最大新序号，再接上连续暂存项。空页不会让水位跳到 11。']
+])+'<h2>一轮 SYNC 里发生了什么？</h2>'+flow('客户端主动拉取 · 每个会话最多一个 SYNC 在途',[
+['网页 → Gateway','发 SYNC，携带 conv_id 和 since=本地水位','选中会话、连接恢复、当前会话出现缺口或定时器到期都可触发。切换会话后，上一会话的响应仍按 conv_id 合并。'],
+['Gateway → Logic','填入连接 UID，检查当前会话读权限','单聊校验参与者。群聊校验当前成员关系。群同步被明确拒绝时先隐藏，再刷新群列表。'],
+['Logic → MySQL','查询 since &lt; seq ≤ settled_seq 的正文','从 messages 按 seq 升序读，返回消息和 has_more。网页每页请求 100 条，服务端还按 64 KiB 帧大小截断。缺号尚未结算时可以返回空页。'],
+['Logic → Gateway → 网页','合并结果，更新 IndexedDB','用 bigint 保存序号，按 seq 去重。历史、水位与匹配的待确认项在同一事务内更新。连续推送可让设备水位暂时领先后台结算水位。'],
+['?网页定时器','决定翻页或重连','有下一页且本页非空就立即继续，空页结束本轮。一次 SYNC 超过 8 秒未响应就关闭连接，进入重连流程。']
+])+note('网页每 5 秒尝试同步选中的会话，空页后仍按固定周期。终端 imcli 的空页退避是 2～10 秒。后台的 5 秒缺号窗口独立计时。'),'web/src/chat.ts web/src/history.ts web/src/cache.ts internal/logic/service.go internal/store/messages.go'],
+['Bob 换了新设备，先查什么？','假设 Alice 在 Bob 离线时第一次发来私聊。新设备先找出有哪些会话，再选择一段会话拉正文。',flow('发现会话和拉取正文是两次操作',[
+['Bob → Logic · HTTP','网页自动查 GET /api/conversations','启动、连上网关和每 10 秒刷新列表。Logic 从 Bearer token 取得 UID。HTTP 查询可独立于聊天连接进行。'],
+['Logic → MySQL','在 message_sync_watermarks 中找 Bob 的私聊','通过双方参与者索引查找，筛选 settled_seq > 0，按 conv_id 分页。新会话的水位仍为 0 时暂时不可见。'],
+['Logic → Bob','将服务端列表与本地私聊合并','按 next_cursor 自动翻页，每页最多 100 条。保留本地草稿或在线推送先引入的私聊。群列表另查 GET /api/groups。'],
+['Bob → Gateway → Logic','点击 Alice 的会话，再发 SYNC','两端从相同的 UID 推导同一个 conv_id。空缓存从 since=0 开始，已有缓存从本机水位继续。']
+])+note('找人在线的位置查 Redis 路由。找自己的私聊查 MySQL 结算水位。找聊天正文查 MySQL 消息表。'+link(9,'看首条私聊暂时不可见的例子 →')),'web/src/auth.ts web/src/chat.ts internal/logic/conversations.go internal/store/conversations.go scripts/schema.sql'],
+['Bob 已收到，Alice 为什么还显示待确认？','发给 Bob 的推送和返回 Alice 的回执走不同连接。消息可以已经落库，Alice 的响应却超时或丢失。',fork('Alice 没拿到可核对的落库消息',[
+['第一次已提交','复用原 msg_id 重试。Logic 查到相同发送者和正文。','返回原 seq 和服务器时间，跳过领号与再次推送。'],
+['第一次未提交','复用原 msg_id 重试。Logic 查不到记录。','重新领号并提交。若原请求仍在途，唯一键让并发请求最终收敛到同一条记录。']
+])+'<h2>谁来重试？</h2>'+flow('按错误类型选择路径',[
+['?Gateway 自动重试','仅遇到 Aborted 时，同 ID 再调一次','序号冲突或已被作废时，Logic 尝试向前校正 Redis。两次调用共用原来 3 秒的 RPC 预算。'],
+['?Alice 手动重试','发送 8 秒未确认，标记待确认并尝试 SYNC','断线时正在发送的项也变为待确认。刷新页面后可恢复。点击“重试”沿用原 ID，重新输入会产生新 ID。网页不会自动重发。'],
+['?网页确认或拒绝','收到匹配的回执、推送或 SYNC 记录后清理','核对正序号、消息 ID、发送者、单聊或群聊目标和正文。明确拒绝时保留失败记录，可手动移除。重试无需回退水位。']
+])+note('IndexedDB 同时保存两类记录。<b>待确认项</b>保留原请求，供手动重试。<b>乱序消息</b>已收到并可显示，缺口补齐前同步水位停在缺口前。'),'web/src/chat.ts web/src/cache.ts web/src/history.ts internal/gateway/conn.go internal/logic/service.go'],
+['换成群聊，哪几步会变化？','Alice 发到一个群，所有成员共享一条消息时间线，每台设备分别维护自己的本地水位。',flow('从建群到成员同步',[
+['群主 → Logic · HTTP','建群、邀请和管理成员','群信息与成员关系写入 MySQL。管理变更先锁群行，邀请时校验账号、去重并检查 500 人上限。'],
+['Alice → Gateway → Logic','发送目标是 g:群ID，先鉴权再查重','依次检查群存在、群仍有效、Alice 是成员。通过后使用群会话键领号，正文只存一份。'],
+['Logic → Redis → 网关','提交后查当前成员，按账号和网关发布','包括发送者的其他设备。群聊 Delivered=true 表示至少一个成员的目标频道有订阅者，可能只命中了发送者。'],
+['成员设备 → Logic','用群会话键和自己的水位拉历史','每次 SYNC 都检查当前成员关系。群消息也受 settled_seq 限制。']
+])+'<h2>成员关系改变以后</h2>'+tiles([['新成员加入','可同步入群前的历史消息。'],['退群或被踢','新请求失去读写权限。已通过检查的在途操作可能完成，网页确认失去成员资格后清理本地群历史、草稿与待确认项。'],['群主解散','原成员保留读历史的权限。新发送在领号前被拒绝。']]),'web/src/Groups.tsx internal/group/http.go internal/group/service.go internal/store/groups.go internal/logic/service.go'],
+['演练 · 第一条消息为什么是 2？','Alice 首次给离线的 Bob 发“你好”。第一次 MySQL 事务回滚。选取回执先到、结算稍后完成的一种顺序。', '<div class="panel"><div class="controls"><button id="back">← 上一步</button><strong id="progress"></strong><button id="forward">下一步 →</button></div><div class="walk"><div class="track" id="track"></div><div aria-live="polite" id="snapshot"></div></div></div>'+note('每一步的绿色格子标出相对上一步的变化。点数字可回看。想看两个事务同时争一个序号，回到 '+link(4,'序号结算')+'。'),'internal/store/messages.go internal/store/settlement.go internal/store/conversations.go web/src/history.ts']
+]
+const names=['Redis 已发到','Alice 的发送状态','MySQL · messages 正文','MySQL · message_seq_slots 号位','服务端 · settled_seq','Bob 的设备水位']
+const events=[
+['Alice 保存原请求','新私聊尚无消息。用 M 简写这条消息的 msg_id。',['尚未领号','M 待确认','空','空','无记录，按 0 处理','0']],
+['第一次领号成功，写库失败','Redis 已经发出 1。MySQL 事务回滚，这个号位和正文都没提交。',[1]],
+['同 ID 重试，第二次提交成功','Alice 点击“重试”重发 M。查不到旧记录，Logic 领到 2，在同一事务里提交号位和正文。',[2,,'2 → 你好','2 成功，待结算']],
+['Alice 收到落库回执','Bob 离线，Logic 尝试推送后返回。Alice 核对回执并清理待确认项。她的历史若仍缺 1，单条回执 2 可显示，水位仍为 0。',[,'M 已落库，seq = 2']],
+['后台首轮扫描，Bob 查列表','后台发现缺 1，号位 2 写入还不足 5 秒。Bob 登录网页查看会话列表，暂时看不到 Alice。',[,,,,0]],
+['后台把 1 记为废号','号位 2 写入至少 5 秒后，后台再次扫描。假设 1 仍空缺，废号和水位更新一同提交。',[,,,'1 废号，2 成功，均已结算',2]],
+['Bob 再查列表，找到 Alice','网页下一次刷新私聊列表已能返回 p:alice:bob。列表只给会话和对端，设备尚未拉取正文。',[]],
+['Bob 打开会话，发 SYNC(since=0)','查询 0 < seq ≤ 2，只有 2 有正文。Bob 保存“你好”，本地水位推进到 2。',[,,,,,2]]
+]
+function walkthrough(){
+const track=document.querySelector('#track'),snapshot=document.querySelector('#snapshot')
+const back=document.querySelector('#back'),forward=document.querySelector('#forward')
+function show(j){
+const state=[]
+events.slice(0,j+1).forEach(e=>e[2].forEach((v,i)=>state[i]=v))
+const [heading,detail,delta]=events[j]
+document.querySelector('#progress').textContent='第 '+(j+1)+' / '+events.length+' 步'
+back.disabled=j===0
+back.onclick=()=>show(j-1)
+forward.textContent=j===events.length-1?'重新开始':'下一步 →'
+forward.onclick=()=>show((j+1)%events.length)
+Array.from(track.children).forEach((b,i)=>{if(j===i)b.setAttribute('aria-current','step');else b.removeAttribute('aria-current')})
+snapshot.innerHTML='<h2>'+heading+'</h2><p>'+detail+'</p><dl class="ledger">'+names.map((n,i)=>'<div class="'+(j && i in delta?'changed':'')+'"><dt>'+n+'</dt><dd>'+state[i]+'</dd></div>').join('')+'</dl>'
+}
+events.forEach(([title],i)=>{const b=document.createElement('button');b.textContent=i+1;b.title=title;b.onclick=()=>show(i);track.append(b)})
+show(0)
+}
+const nav=document.getElementById('nav'),choose=document.getElementById('choose'),page=document.getElementById('page')
+titles.forEach((t,i)=>{nav.insertAdjacentHTML('beforeend',link(i,'<em>'+num(i)+'</em>'+t));choose.add(new Option(num(i)+'  '+t,i))})
+choose.onchange=()=>location.hash=choose.value
+function render(){
+const i=titles.findIndex((_,j)=>location.hash==='#'+j)
+const pos=Math.max(0,i)
+const [title,intro,body,files]=chapters[pos]
+choose.value=pos
+Array.from(nav.children).forEach((a,j)=>{if(j===pos)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')})
+page.innerHTML='<header><div class="kicker">'+num(pos)+' / '+titles[pos]+'</div><h1>'+title+'</h1><p>'+intro+'</p></header>'+body+
+'<details class="source"><summary>查看本章源码入口</summary>'+files.split(' ').map(f=>'<a href="../'+f+'" target="_blank" rel="noopener"><code>'+f+'</code></a>').join('')+'</details>'+
+'<footer>'+(pos?link(pos-1,'← '+titles[pos-1]):'<span></span>')+(pos===9?link(0,'回到总架构 ↗'):link(pos+1,titles[pos+1]+' →'))+'</footer>'
+const btn=page.querySelector('.expand')
+if(btn){
+const steps=[...page.querySelectorAll('.flow details')]
+const all=()=>steps.every(s=>s.open)
+steps.forEach(s=>s.ontoggle=()=>btn.textContent=all()?'收起全部细节':'展开全部细节')
+btn.onclick=()=>{const open=!all();steps.forEach(s=>s.open=open)}
+}
+if(pos===9)walkthrough()
+window.scrollTo(0,0)
+}
+window.addEventListener('hashchange',render)
+render()
+</script></body></html>

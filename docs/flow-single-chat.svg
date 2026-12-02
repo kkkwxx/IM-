@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="1808" viewBox="0 0 1480 1808" font-family='"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif'>
+  <title>单聊消息流程</title>
+  <desc>单聊发送链路：客户端组帧 → gateway 身份强制 → logic 查重/领号/落库/扇出 → Redis Pub/Sub → gateway 多端扇出 → 客户端去重与水位推进；底部为 SYNC 增量补齐。</desc>
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#1a2b45" flood-opacity="0.10"/>
+    </filter>
+    <marker id="a-ink" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2b3a55"/>
+    </marker>
+    <marker id="a-branch" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b45309"/>
+    </marker>
+    <marker id="a-back" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0d9488"/>
+    </marker>
+    <marker id="a-faint" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+    </marker>
+    <style>
+      .t { font-size: 13.5px; font-weight: 700; }
+      .l { font-size: 11.5px; }
+      .s { font-size: 11px; }
+      .mono { font-family: "Cascadia Code", Consolas, "SF Mono", Menlo, monospace; }
+      .num { font-size: 11.5px; font-weight: 700; }
+      .sec { font-size: 13px; font-weight: 700; letter-spacing: .4px; }
+      .own { font-size: 10px; font-weight: 700; letter-spacing: .3px; }
+      .albl { font-size: 10.5px; }
+    </style>
+  </defs>
+  <rect width="1480" height="1808" fill="#f6f8fb"/>
+  <text x="48" y="66" font-size="30" font-weight="700" fill="#0f2744">单聊消息流程</text>
+  <text x="48" y="94" font-size="13" fill="#64798f">conv_id = p:{sorted(uidA, uidB)} · 一条消息只存一份（读扩散）· 推送只是通知，真相在库</text>
+  <text x="1432" y="60" font-size="12.5" fill="#7d8fa5" text-anchor="end">实线 = 正常路径　虚线框 = 判定分支</text>
+  <text x="1432" y="84" font-size="12.5" fill="#7d8fa5" text-anchor="end">编号顺序即代码执行顺序：internal/logic/service.go · internal/gateway/conn.go</text>
+
+  <text class="sec" x="48" y="146" fill="#1d6fd0">① 发送路径 · 查重 → 领号 → 落库 → 扇出</text>
+  <line x1="48" y1="156" x2="1420" y2="156" stroke="#e2e8f2" stroke-width="1.5"/>
+  <rect x="240" y="176" width="620" height="100" rx="10" fill="#ffffff" stroke="#1d6fd0" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="186" width="4" height="80" rx="2" fill="#1d6fd0"/>
+  <text class="own" x="256" y="197" fill="#1d6fd0">客户端 imcli</text>
+  <text class="t" x="256" y="219" fill="#10243e">组帧发送</text>
+  <text class="l" x="256" y="241" fill="#5b6b80">msg_id = crypto/rand 16 hex（幂等键，客户端生成）</text>
+  <text class="l" x="256" y="260" fill="#5b6b80">Frame{message: Envelope} → WS 二进制帧</text>
+  <circle cx="205" cy="226" r="13" fill="#ffffff" stroke="#1d6fd0" stroke-width="1.5"/>
+  <text class="num" x="205" y="230" fill="#1d6fd0" text-anchor="middle">1</text>
+  <rect x="240" y="298" width="620" height="100" rx="10" fill="#ffffff" stroke="#3f4fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="308" width="4" height="80" rx="2" fill="#3f4fc4"/>
+  <text class="own" x="256" y="319" fill="#3f4fc4">gateway</text>
+  <text class="t" x="256" y="341" fill="#10243e">收帧 + 身份强制</text>
+  <text class="l" x="256" y="363" fill="#5b6b80">env.From 改写为连接身份，客户端伪造无效；msg_id 空则补 newID()</text>
+  <text class="l" x="256" y="382" fill="#5b6b80">gRPC Logic.SendMessage（RPC 超时 3s；失败回 system 帧）</text>
+  <circle cx="205" cy="348" r="13" fill="#ffffff" stroke="#3f4fc4" stroke-width="1.5"/>
+  <text class="num" x="205" y="352" fill="#3f4fc4" text-anchor="middle">2</text>
+  <rect x="240" y="420" width="620" height="100" rx="10" fill="#ffffff" stroke="#6d3fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="430" width="4" height="80" rx="2" fill="#6d3fc4"/>
+  <text class="own" x="256" y="441" fill="#6d3fc4">logic</text>
+  <text class="t" x="256" y="463" fill="#10243e">校验 + 推导会话键</text>
+  <text class="l" x="256" y="485" fill="#5b6b80">校验 msg_id / from / to 非空，type 必须为 TEXT</text>
+  <text class="l" x="256" y="504" fill="#5b6b80">conv = "p:" + sorted(from, to) —— 双方视角同一会话键</text>
+  <circle cx="205" cy="470" r="13" fill="#ffffff" stroke="#6d3fc4" stroke-width="1.5"/>
+  <text class="num" x="205" y="474" fill="#6d3fc4" text-anchor="middle">3</text>
+  <rect x="240" y="542" width="620" height="81" rx="10" fill="#ffffff" stroke="#6d3fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="552" width="4" height="61" rx="2" fill="#6d3fc4"/>
+  <text class="own" x="256" y="563" fill="#6d3fc4">logic</text>
+  <text class="t" x="256" y="585" fill="#10243e">查重（幂等第一道）</text>
+  <text class="l" x="256" y="607" fill="#5b6b80">SELECT … WHERE conv_id = ? AND msg_id = ?（走 uk_conv_msg）</text>
+  <circle cx="205" cy="582.5" r="13" fill="#ffffff" stroke="#6d3fc4" stroke-width="1.5"/>
+  <text class="num" x="205" y="586.5" fill="#6d3fc4" text-anchor="middle">4</text>
+  <polygon points="550,645 715,687 550,729 385,687" fill="#fffaf2" stroke="#b45309" stroke-width="1.6" filter="url(#shadow)"/>
+  <text class="l" x="550" y="691" fill="#8a4b09" text-anchor="middle" font-weight="700">已存在？</text>
+  <circle cx="205" cy="687" r="13" fill="#ffffff" stroke="#b45309" stroke-width="1.5"/>
+  <text class="num" x="205" y="691" fill="#b45309" text-anchor="middle">5</text>
+  <rect x="240" y="751" width="620" height="100" rx="10" fill="#ffffff" stroke="#0d9488" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="761" width="4" height="80" rx="2" fill="#0d9488"/>
+  <text class="own" x="256" y="772" fill="#0d9488">Redis</text>
+  <text class="t" x="256" y="794" fill="#10243e">领号（seq）</text>
+  <text class="l" x="256" y="816" fill="#5b6b80">Lua 一次 EVAL 完成 INCR seq:{conv}，原子无竞争</text>
+  <text class="l" x="256" y="835" fill="#5b6b80">键缺失 → 查 DB MAX(seq) 初始化后再 INCR，防 seq 回退重号</text>
+  <circle cx="205" cy="801" r="13" fill="#ffffff" stroke="#0d9488" stroke-width="1.5"/>
+  <text class="num" x="205" y="805" fill="#0d9488" text-anchor="middle">6</text>
+  <rect x="240" y="873" width="620" height="81" rx="10" fill="#ffffff" stroke="#0f766e" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="883" width="4" height="61" rx="2" fill="#0f766e"/>
+  <text class="own" x="256" y="894" fill="#0f766e">MySQL</text>
+  <text class="t" x="256" y="916" fill="#10243e">落库（消息真相）</text>
+  <text class="l" x="256" y="938" fill="#5b6b80">INSERT messages：uk_conv_seq 定序 + uk_conv_msg 幂等</text>
+  <circle cx="205" cy="913.5" r="13" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+  <text class="num" x="205" y="917.5" fill="#0f766e" text-anchor="middle">7</text>
+  <polygon points="550,976 715,1018 550,1060 385,1018" fill="#fffaf2" stroke="#b45309" stroke-width="1.6" filter="url(#shadow)"/>
+  <text class="l" x="550" y="1022" fill="#8a4b09" text-anchor="middle" font-weight="700">落库成功？</text>
+  <circle cx="205" cy="1018" r="13" fill="#ffffff" stroke="#b45309" stroke-width="1.5"/>
+  <text class="num" x="205" y="1022" fill="#b45309" text-anchor="middle">8</text>
+  <rect x="240" y="1082" width="620" height="100" rx="10" fill="#ffffff" stroke="#6d3fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="1092" width="4" height="80" rx="2" fill="#6d3fc4"/>
+  <text class="own" x="256" y="1103" fill="#6d3fc4">logic</text>
+  <text class="t" x="256" y="1125" fill="#10243e">扇出（尽力而为）</text>
+  <text class="l" x="256" y="1147" fill="#5b6b80">Lookup(to) + Lookup(from) → 每个 (uid, gateway) 一份 PushRequest</text>
+  <text class="l" x="256" y="1166" fill="#5b6b80">PUBLISH push:{gwAddr}；发送方也发一份，用于其多端同步</text>
+  <circle cx="205" cy="1132" r="13" fill="#ffffff" stroke="#6d3fc4" stroke-width="1.5"/>
+  <text class="num" x="205" y="1136" fill="#6d3fc4" text-anchor="middle">9</text>
+  <polygon points="550,1204 715,1246 550,1288 385,1246" fill="#fffaf2" stroke="#b45309" stroke-width="1.6" filter="url(#shadow)"/>
+  <text class="l" x="550" y="1250" fill="#8a4b09" text-anchor="middle" font-weight="700">发布成功？</text>
+  <circle cx="205" cy="1246" r="13" fill="#ffffff" stroke="#b45309" stroke-width="1.5"/>
+  <text class="num" x="205" y="1250" fill="#b45309" text-anchor="middle">10</text>
+  <rect x="240" y="1310" width="620" height="100" rx="10" fill="#ffffff" stroke="#3f4fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="1320" width="4" height="80" rx="2" fill="#3f4fc4"/>
+  <text class="own" x="256" y="1331" fill="#3f4fc4">gateway</text>
+  <text class="t" x="256" y="1353" fill="#10243e">订阅 + 多端扇出</text>
+  <text class="l" x="256" y="1375" fill="#5b6b80">SUBSCRIBE push:{gwAddr} → hub.deliver 快照该 uid 全部设备，锁外逐台发</text>
+  <text class="l" x="256" y="1394" fill="#5b6b80">sendCh 满 → 断开慢设备（背压），不拖垮同用户其他设备与整机</text>
+  <circle cx="205" cy="1360" r="13" fill="#ffffff" stroke="#3f4fc4" stroke-width="1.5"/>
+  <text class="num" x="205" y="1364" fill="#3f4fc4" text-anchor="middle">11</text>
+  <rect x="240" y="1432" width="620" height="100" rx="10" fill="#ffffff" stroke="#1d6fd0" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="1442" width="4" height="80" rx="2" fill="#1d6fd0"/>
+  <text class="own" x="256" y="1453" fill="#1d6fd0">客户端 imcli</text>
+  <text class="t" x="256" y="1475" fill="#10243e">回执 + 去重 + 水位</text>
+  <text class="l" x="256" y="1497" fill="#5b6b80">回执：原 Envelope 带 seq 回显（From == 自己）；另有扇出副本同时到达</text>
+  <text class="l" x="256" y="1516" fill="#5b6b80">seq ≤ 水位或已在 pending → 丢弃；seq &gt; 水位+1 → 暂存并触发 SYNC</text>
+  <circle cx="205" cy="1482" r="13" fill="#ffffff" stroke="#1d6fd0" stroke-width="1.5"/>
+  <text class="num" x="205" y="1486" fill="#1d6fd0" text-anchor="middle">12</text>
+  <path d="M550,276 L550,295" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,398 L550,417" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,520 L550,539" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,623 L550,642" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,729 L550,748" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <text class="albl" x="560" y="746" fill="#2b3a55" text-anchor="start">否</text>
+  <path d="M550,851 L550,870" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,954 L550,973" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,1060 L550,1079" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <text class="albl" x="560" y="1077" fill="#2b3a55" text-anchor="start">是</text>
+  <path d="M550,1182 L550,1201" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,1288 L550,1307" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <text class="albl" x="560" y="1305" fill="#2b3a55" text-anchor="start">是</text>
+  <path d="M550,1410 L550,1429" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <rect x="910" y="653" width="470" height="68" rx="10" fill="#fffdf8" stroke="#b45309" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="5 4"/>
+  <text class="own" x="924" y="673" fill="#b45309">是 · 幂等返回原 seq</text>
+  <text class="s" x="924" y="693" fill="#5b6b80">落库成功但响应丢失的重试走这里：不领新号、不重复落库</text>
+  <text class="s" x="924" y="710" fill="#5b6b80">并发重试撞 uk_conv_msg 时回查赢家 seq，收敛到同一结果</text>
+  <path d="M719,687 L906,687" fill="none" stroke="#b45309" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-branch)"/>
+  <rect x="910" y="984" width="470" height="68" rx="10" fill="#fffdf8" stroke="#b45309" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="5 4"/>
+  <text class="own" x="924" y="1004" fill="#b45309">否 · 绝不推送</text>
+  <text class="s" x="924" y="1024" fill="#5b6b80">推送与存储必须一致：先落库拿 seq，推送只是通知</text>
+  <text class="s" x="924" y="1041" fill="#5b6b80">失败后重试领新号，旧号成永久空洞（范围拉取不校验连续性，无害）</text>
+  <path d="M719,1018 L906,1018" fill="none" stroke="#b45309" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-branch)"/>
+  <rect x="910" y="1212" width="470" height="68" rx="10" fill="#fffdf8" stroke="#b45309" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="5 4"/>
+  <text class="own" x="924" y="1232" fill="#b45309">否 · delivered = false</text>
+  <text class="s" x="924" y="1252" fill="#5b6b80">路由/发布失败只降级推送，绝不失败发送</text>
+  <text class="s" x="924" y="1269" fill="#5b6b80">接收方上线后凭 SYNC 补齐，可靠性不依赖推送通道</text>
+  <path d="M719,1246 L906,1246" fill="none" stroke="#b45309" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-branch)"/>
+
+  <text class="sec" x="48" y="1590" fill="#0d9488">② 补齐路径 · 水位增量同步（推送丢失时的唯一兜底）</text>
+  <line x1="48" y1="1600" x2="1420" y2="1600" stroke="#e2e8f2" stroke-width="1.5"/>
+  <rect x="240" y="1616" width="265" height="96" rx="10" fill="#ffffff" stroke="#1d6fd0" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="1626" width="4" height="76" rx="2" fill="#1d6fd0"/>
+  <text class="own" x="256" y="1637" fill="#1d6fd0">客户端 imcli</text>
+  <text class="t" x="256" y="1659" fill="#10243e">发起 SYNC</text>
+  <text class="l" x="256" y="1681" fill="#5b6b80">SYNC{conv_id, since = 本地水位, limit}</text>
+  <text class="l" x="256" y="1700" fill="#5b6b80">上线 / 重连 / 发现空洞时触发</text>
+  <path d="M509,1664 L546,1664" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <rect x="550" y="1616" width="265" height="96" rx="10" fill="#ffffff" stroke="#3f4fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="550" y="1626" width="4" height="76" rx="2" fill="#3f4fc4"/>
+  <text class="own" x="566" y="1637" fill="#3f4fc4">gateway</text>
+  <text class="t" x="566" y="1659" fill="#10243e">强制身份</text>
+  <text class="l" x="566" y="1681" fill="#5b6b80">user_id 改写为连接身份</text>
+  <text class="l" x="566" y="1700" fill="#5b6b80">防越权拉取他人会话</text>
+  <path d="M819,1664 L856,1664" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <rect x="860" y="1616" width="265" height="96" rx="10" fill="#ffffff" stroke="#6d3fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="860" y="1626" width="4" height="76" rx="2" fill="#6d3fc4"/>
+  <text class="own" x="876" y="1637" fill="#6d3fc4">logic</text>
+  <text class="t" x="876" y="1659" fill="#10243e">单聊成员校验</text>
+  <text class="l" x="876" y="1681" fill="#5b6b80">singleChatPeers 必须包含自己</text>
+  <text class="l" x="876" y="1700" fill="#5b6b80">否则 PermissionDenied</text>
+  <path d="M1129,1664 L1166,1664" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <rect x="1170" y="1616" width="265" height="96" rx="10" fill="#ffffff" stroke="#0f766e" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="1170" y="1626" width="4" height="76" rx="2" fill="#0f766e"/>
+  <text class="own" x="1186" y="1637" fill="#0f766e">MySQL</text>
+  <text class="t" x="1186" y="1659" fill="#10243e">范围查询</text>
+  <text class="l" x="1186" y="1681" fill="#5b6b80">seq &gt; since ORDER BY seq LIMIT n+1</text>
+  <text class="l" x="1186" y="1700" fill="#5b6b80">禁 OFFSET；多查一条判 has_more</text>
+  <path d="M1342.5,1714 L1342.5,1746 L332.5,1746 L332.5,1714" fill="none" stroke="#0d9488" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a-back)"/>
+  <text class="albl" x="837.5" y="1770" fill="#0d9488" text-anchor="middle">sync_resp：整批 upsert → 水位推本批最大 → 排水 pending 连续前缀；has_more 为真则继续循环（limit 钳制 0→100 / 上限 200）</text>
+
+</svg>

@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="1813" viewBox="0 0 1480 1813" font-family='"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif'>
+  <title>群聊消息流程</title>
+  <desc>群聊发送链路：客户端组帧 To=g:{gid} → gateway 身份强制 → logic 识别群会话、AuthorizeSend 前置鉴权 → 查重/领号/落库 → 查当时成员列表 → 逐 uid 定向发布 → gateway 多端扇出；底部为群管理 HTTP 与读权限语义。</desc>
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#1a2b45" flood-opacity="0.10"/>
+    </filter>
+    <marker id="a-ink" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2b3a55"/>
+    </marker>
+    <marker id="a-branch" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b45309"/>
+    </marker>
+    <marker id="a-back" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0d9488"/>
+    </marker>
+    <marker id="a-faint" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+    </marker>
+    <style>
+      .t { font-size: 13.5px; font-weight: 700; }
+      .l { font-size: 11.5px; }
+      .s { font-size: 11px; }
+      .mono { font-family: "Cascadia Code", Consolas, "SF Mono", Menlo, monospace; }
+      .num { font-size: 11.5px; font-weight: 700; }
+      .sec { font-size: 13px; font-weight: 700; letter-spacing: .4px; }
+      .own { font-size: 10px; font-weight: 700; letter-spacing: .3px; }
+      .albl { font-size: 10.5px; }
+    </style>
+  </defs>
+  <rect width="1480" height="1813" fill="#f6f8fb"/>
+  <text x="48" y="66" font-size="30" font-weight="700" fill="#0f2744">群聊消息流程</text>
+  <text x="48" y="94" font-size="13" fill="#64798f">conv_id = g:{groupID} · 鉴权前置 + 按成员定向扇出 · 与单聊共用 messages 表 / 发号器 / SYNC / 水位</text>
+  <text x="1432" y="60" font-size="12.5" fill="#7d8fa5" text-anchor="end">实线 = 正常路径　虚线框 = 判定分支</text>
+  <text x="1432" y="84" font-size="12.5" fill="#7d8fa5" text-anchor="end">与单聊的差异只有两处：鉴权前置、扇出目标改为成员列表</text>
+
+  <text class="sec" x="48" y="146" fill="#8b5cf6">① 发送路径 · 鉴权 → 查重 → 领号 → 落库 → 按成员扇出</text>
+  <line x1="48" y1="156" x2="1420" y2="156" stroke="#e2e8f2" stroke-width="1.5"/>
+  <rect x="240" y="176" width="620" height="100" rx="10" fill="#ffffff" stroke="#1d6fd0" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="186" width="4" height="80" rx="2" fill="#1d6fd0"/>
+  <text class="own" x="256" y="197" fill="#1d6fd0">客户端 imcli</text>
+  <text class="t" x="256" y="219" fill="#10243e">组帧发送（群会话）</text>
+  <text class="l" x="256" y="241" fill="#5b6b80">To = g:{groupID}，conv_id 即 To；msg_id 仍由客户端随机生成</text>
+  <text class="l" x="256" y="260" fill="#5b6b80">与单聊共用同一套 Frame / Envelope 契约（零新协议）</text>
+  <circle cx="205" cy="226" r="13" fill="#ffffff" stroke="#1d6fd0" stroke-width="1.5"/>
+  <text class="num" x="205" y="230" fill="#1d6fd0" text-anchor="middle">1</text>
+  <rect x="240" y="298" width="620" height="81" rx="10" fill="#ffffff" stroke="#3f4fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="308" width="4" height="61" rx="2" fill="#3f4fc4"/>
+  <text class="own" x="256" y="319" fill="#3f4fc4">gateway</text>
+  <text class="t" x="256" y="341" fill="#10243e">收帧 + 身份强制</text>
+  <text class="l" x="256" y="363" fill="#5b6b80">gateway 对群完全无感知：只改写 From，然后盲转 gRPC</text>
+  <circle cx="205" cy="338.5" r="13" fill="#ffffff" stroke="#3f4fc4" stroke-width="1.5"/>
+  <text class="num" x="205" y="342.5" fill="#3f4fc4" text-anchor="middle">2</text>
+  <rect x="240" y="401" width="620" height="81" rx="10" fill="#ffffff" stroke="#6d3fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="411" width="4" height="61" rx="2" fill="#6d3fc4"/>
+  <text class="own" x="256" y="422" fill="#6d3fc4">logic</text>
+  <text class="t" x="256" y="444" fill="#10243e">识别群会话</text>
+  <text class="l" x="256" y="466" fill="#5b6b80">To 前缀为 "g:" → conv = To，不再推导 p: 键</text>
+  <circle cx="205" cy="441.5" r="13" fill="#ffffff" stroke="#6d3fc4" stroke-width="1.5"/>
+  <text class="num" x="205" y="445.5" fill="#6d3fc4" text-anchor="middle">3</text>
+  <rect x="240" y="504" width="620" height="100" rx="10" fill="#ffffff" stroke="#8b5cf6" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="514" width="4" height="80" rx="2" fill="#8b5cf6"/>
+  <text class="own" x="256" y="525" fill="#8b5cf6">group</text>
+  <text class="t" x="256" y="547" fill="#10243e">AuthorizeSend（查重之前）</text>
+  <text class="l" x="256" y="569" fill="#5b6b80">顺序钉死：群存在 → status = active → 当前成员</text>
+  <text class="l" x="256" y="588" fill="#5b6b80">前置鉴权是为了防非成员探测“某条消息是否存在”</text>
+  <circle cx="205" cy="554" r="13" fill="#ffffff" stroke="#8b5cf6" stroke-width="1.5"/>
+  <text class="num" x="205" y="558" fill="#8b5cf6" text-anchor="middle">4</text>
+  <polygon points="550,626 715,668 550,710 385,668" fill="#fffaf2" stroke="#b45309" stroke-width="1.6" filter="url(#shadow)"/>
+  <text class="l" x="550" y="672" fill="#8a4b09" text-anchor="middle" font-weight="700">鉴权通过？</text>
+  <circle cx="205" cy="668" r="13" fill="#ffffff" stroke="#b45309" stroke-width="1.5"/>
+  <text class="num" x="205" y="672" fill="#b45309" text-anchor="middle">5</text>
+  <rect x="240" y="732" width="620" height="100" rx="10" fill="#ffffff" stroke="#6d3fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="742" width="4" height="80" rx="2" fill="#6d3fc4"/>
+  <text class="own" x="256" y="753" fill="#6d3fc4">logic</text>
+  <text class="t" x="256" y="775" fill="#10243e">查重 → 领号 → 落库</text>
+  <text class="l" x="256" y="797" fill="#5b6b80">与单聊完全同一条管线：同一发号器（seq:g:{gid}）、同一张 messages 表</text>
+  <text class="l" x="256" y="816" fill="#5b6b80">uk_conv_seq 定序 + uk_conv_msg 幂等；幂等命中返回原 seq</text>
+  <circle cx="205" cy="782" r="13" fill="#ffffff" stroke="#6d3fc4" stroke-width="1.5"/>
+  <text class="num" x="205" y="786" fill="#6d3fc4" text-anchor="middle">6</text>
+  <polygon points="550,854 715,896 550,938 385,896" fill="#fffaf2" stroke="#b45309" stroke-width="1.6" filter="url(#shadow)"/>
+  <text class="l" x="550" y="900" fill="#8a4b09" text-anchor="middle" font-weight="700">落库成功？</text>
+  <circle cx="205" cy="896" r="13" fill="#ffffff" stroke="#b45309" stroke-width="1.5"/>
+  <text class="num" x="205" y="900" fill="#b45309" text-anchor="middle">7</text>
+  <rect x="240" y="960" width="620" height="81" rx="10" fill="#ffffff" stroke="#8b5cf6" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="970" width="4" height="61" rx="2" fill="#8b5cf6"/>
+  <text class="own" x="256" y="981" fill="#8b5cf6">group</text>
+  <text class="t" x="256" y="1003" fill="#10243e">MemberUIDs（当时的成员）</text>
+  <text class="l" x="256" y="1025" fill="#5b6b80">落库后再查当前成员列表：扇出目标以这一刻的成员关系为准</text>
+  <circle cx="205" cy="1000.5" r="13" fill="#ffffff" stroke="#8b5cf6" stroke-width="1.5"/>
+  <text class="num" x="205" y="1004.5" fill="#8b5cf6" text-anchor="middle">8</text>
+  <polygon points="550,1063 715,1105 550,1147 385,1105" fill="#fffaf2" stroke="#b45309" stroke-width="1.6" filter="url(#shadow)"/>
+  <text class="l" x="550" y="1109" fill="#8a4b09" text-anchor="middle" font-weight="700">成员查询失败？</text>
+  <circle cx="205" cy="1105" r="13" fill="#ffffff" stroke="#b45309" stroke-width="1.5"/>
+  <text class="num" x="205" y="1109" fill="#b45309" text-anchor="middle">9</text>
+  <rect x="240" y="1169" width="620" height="100" rx="10" fill="#ffffff" stroke="#6d3fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="1179" width="4" height="80" rx="2" fill="#6d3fc4"/>
+  <text class="own" x="256" y="1190" fill="#6d3fc4">logic</text>
+  <text class="t" x="256" y="1212" fill="#10243e">逐 uid 查路由 + 定向发布</text>
+  <text class="l" x="256" y="1234" fill="#5b6b80">每个成员：Lookup(uid) → 每个 (uid, gateway) 发一份 PushRequest</text>
+  <text class="l" x="256" y="1253" fill="#5b6b80">含发送者本人（其余设备多端同步）；不引入按群频道，≤500 人直接推</text>
+  <circle cx="205" cy="1219" r="13" fill="#ffffff" stroke="#6d3fc4" stroke-width="1.5"/>
+  <text class="num" x="205" y="1223" fill="#6d3fc4" text-anchor="middle">10</text>
+  <rect x="240" y="1291" width="620" height="100" rx="10" fill="#ffffff" stroke="#3f4fc4" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="1301" width="4" height="80" rx="2" fill="#3f4fc4"/>
+  <text class="own" x="256" y="1312" fill="#3f4fc4">gateway</text>
+  <text class="t" x="256" y="1334" fill="#10243e">订阅 + 多端扇出</text>
+  <text class="l" x="256" y="1356" fill="#5b6b80">SUBSCRIBE push:{gwAddr} → hub.deliver 逐设备 trySend</text>
+  <text class="l" x="256" y="1375" fill="#5b6b80">队列满即断开慢设备，不影响同群其他成员</text>
+  <circle cx="205" cy="1341" r="13" fill="#ffffff" stroke="#3f4fc4" stroke-width="1.5"/>
+  <text class="num" x="205" y="1345" fill="#3f4fc4" text-anchor="middle">11</text>
+  <rect x="240" y="1413" width="620" height="100" rx="10" fill="#ffffff" stroke="#1d6fd0" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <rect x="240" y="1423" width="4" height="80" rx="2" fill="#1d6fd0"/>
+  <text class="own" x="256" y="1434" fill="#1d6fd0">客户端 imcli</text>
+  <text class="t" x="256" y="1456" fill="#10243e">去重 + 缓存 + 水位</text>
+  <text class="l" x="256" y="1478" fill="#5b6b80">与单聊完全复用：按 (conv_id, seq) 去重，缓存文件 g_&lt;gid&gt;.json</text>
+  <text class="l" x="256" y="1497" fill="#5b6b80">群与单聊共用同一套水位与洞缓冲逻辑</text>
+  <circle cx="205" cy="1463" r="13" fill="#ffffff" stroke="#1d6fd0" stroke-width="1.5"/>
+  <text class="num" x="205" y="1467" fill="#1d6fd0" text-anchor="middle">12</text>
+  <path d="M550,276 L550,295" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,379 L550,398" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,482 L550,501" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,604 L550,623" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,710 L550,729" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <text class="albl" x="560" y="727" fill="#2b3a55" text-anchor="start">是</text>
+  <path d="M550,832 L550,851" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,938 L550,957" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <text class="albl" x="560" y="955" fill="#2b3a55" text-anchor="start">是</text>
+  <path d="M550,1041 L550,1060" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,1147 L550,1166" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <text class="albl" x="560" y="1164" fill="#2b3a55" text-anchor="start">否</text>
+  <path d="M550,1269 L550,1288" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <path d="M550,1391 L550,1410" fill="none" stroke="#2b3a55" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-ink)"/>
+  <rect x="910" y="625.5" width="470" height="85" rx="10" fill="#fffdf8" stroke="#b45309" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="5 4"/>
+  <text class="own" x="924" y="645.5" fill="#b45309">否 · 直接拒绝，零副作用</text>
+  <text class="s" x="924" y="665.5" fill="#5b6b80">群不存在 → NotFound；已解散 → FailedPrecondition</text>
+  <text class="s" x="924" y="682.5" fill="#5b6b80">非当前成员 → PermissionDenied（群管理 HTTP 对非成员统一按 404）</text>
+  <text class="s" x="924" y="699.5" fill="#5b6b80">不查重、不领号、不落库、不推送 —— 不消耗 seq</text>
+  <path d="M719,668 L906,668" fill="none" stroke="#b45309" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-branch)"/>
+  <rect x="910" y="862" width="470" height="68" rx="10" fill="#fffdf8" stroke="#b45309" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="5 4"/>
+  <text class="own" x="924" y="882" fill="#b45309">否 · 绝不推送</text>
+  <text class="s" x="924" y="902" fill="#5b6b80">真相未落地就不通知，避免推送与存储永久分歧</text>
+  <text class="s" x="924" y="919" fill="#5b6b80">客户端重试领新号，旧号成无害空洞</text>
+  <path d="M719,896 L906,896" fill="none" stroke="#b45309" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-branch)"/>
+  <rect x="910" y="1071" width="470" height="68" rx="10" fill="#fffdf8" stroke="#b45309" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="5 4"/>
+  <text class="own" x="924" y="1091" fill="#b45309">是 · 仅降级推送</text>
+  <text class="s" x="924" y="1111" fill="#5b6b80">失败只记录日志，delivered = false，绝不失败发送</text>
+  <text class="s" x="924" y="1128" fill="#5b6b80">成员上线后凭 SYNC 补齐，消息已安全落库</text>
+  <path d="M719,1105 L906,1105" fill="none" stroke="#b45309" stroke-width="1.9" stroke-linecap="round" marker-end="url(#a-branch)"/>
+
+  <text class="sec" x="48" y="1571" fill="#8b5cf6">② 群管理与读权限 · 与单聊不同的地方</text>
+  <line x1="48" y1="1581" x2="1420" y2="1581" stroke="#e2e8f2" stroke-width="1.5"/>
+  <rect x="240" y="1597" width="372" height="104" rx="10" fill="#ffffff" stroke="#8b5cf6" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <text class="own" x="254" y="1619" fill="#8b5cf6">群管理走 logic HTTP :8082</text>
+  <text class="s" x="254" y="1641" fill="#5b6b80">POST /groups 创建 · PATCH 改名 · POST 邀请</text>
+  <text class="s" x="254" y="1658" fill="#5b6b80">DELETE 踢人 · POST leave 退群 · POST disband 解散</text>
+  <text class="s" x="254" y="1675" fill="#5b6b80">消息仍走 WS/gRPC，gateway 对群管理无感知</text>
+  <rect x="655" y="1597" width="372" height="104" rx="10" fill="#ffffff" stroke="#0f766e" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <text class="own" x="669" y="1619" fill="#0f766e">一致性靠行锁，不靠应用层</text>
+  <text class="s" x="669" y="1641" fill="#5b6b80">所有变更事务内 SELECT … FOR UPDATE 锁群行</text>
+  <text class="s" x="669" y="1658" fill="#5b6b80">串行化同一群的管理操作；500 人上限在锁内校验</text>
+  <text class="s" x="669" y="1675" fill="#5b6b80">创建/邀请校验用户全部存在，任一缺失整批回滚</text>
+  <rect x="1070" y="1597" width="372" height="104" rx="10" fill="#ffffff" stroke="#1d6fd0" stroke-opacity="0.45" stroke-width="1.5" filter="url(#shadow)"/>
+  <text class="own" x="1084" y="1619" fill="#1d6fd0">读权限与退群/解散语义</text>
+  <text class="s" x="1084" y="1641" fill="#5b6b80">SYNC 读群历史：CanRead 只校验当前成员关系</text>
+  <text class="s" x="1084" y="1658" fill="#5b6b80">踢人 / 退群删成员行 → 立刻失去读、写、推送</text>
+  <text class="s" x="1084" y="1675" fill="#5b6b80">解散只改 status = 1，保留成员行与消息 → 原成员仍可读历史</text>
+  <rect x="240" y="1725" width="1180" height="58" rx="10" fill="#fffdf8" stroke="#b45309" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="5 4"/>
+  <text class="own" x="254" y="1745" fill="#b45309">弱一致在途边界（明确不做的事）</text>
+  <text class="s" x="254" y="1765" fill="#5b6b80">管理事务提交后，新到达的请求立即失权；已过成员校验但尚未落库 / 读完 / 写入 socket 的在途请求允许正常完成。不把权限校验与消息读写塞进同一事务串行化 —— 写热路径代价不值。</text>
+
+</svg>
