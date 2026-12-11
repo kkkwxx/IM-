@@ -32,3 +32,15 @@ export function recordReceipt(pending: Pending[], receipt: Message, uid: string)
     !!entry.group !== (!receipt.direct && receipt.to.startsWith("g:")) || entry.msgId !== receipt.msgId || entry.peer !== receipt.to || entry.content !== receipt.content
   ))
 }
+
+// Keep the current conversation intact and bound retained inactive windows.
+export function retain(histories: Record<string, History>, active: string | undefined, recent: string[]) {
+  const kept: Record<string, History> = {}
+  for (const id of new Set([active, ...recent])) {
+    if (!id || !histories[id]) continue
+    const h = histories[id]
+    kept[id] = id === active || h.messages.length <= 200 ? h : { ...h, messages: h.messages.slice(-200) }
+    if (Object.keys(kept).length === 10) break
+  }
+  return kept
+}

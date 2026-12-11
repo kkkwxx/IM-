@@ -34,6 +34,10 @@ type conn struct {
 	sendCh    chan *imv1.Frame
 	closeCh   chan struct{}
 	closeOnce sync.Once
+	// 订阅和上次授权快照由 hub.mu 保护。refresh 合并突发通知。
+	subscription *imv1.PresenceSubscribe
+	snapshot     *imv1.PresenceSnapshot
+	refresh      chan struct{}
 }
 
 func newConn(userID string, ws *websocket.Conn) *conn {
@@ -43,6 +47,7 @@ func newConn(userID string, ws *websocket.Conn) *conn {
 		ws:      ws,
 		sendCh:  make(chan *imv1.Frame, sendQueue),
 		closeCh: make(chan struct{}),
+		refresh: make(chan struct{}, 1),
 	}
 }
 
@@ -67,7 +72,7 @@ func (c *conn) shutdown() {
 	})
 }
 
-func (c *conn) readPump(logic imv1.LogicClient) {
+func (c *conn) readPump(logic imv1.LogicClient, h *hub) {
 	defer c.shutdown()
 
 	c.ws.SetReadLimit(protocol.MaxWebSocketFrameBytes)
@@ -76,6 +81,10 @@ func (c *conn) readPump(logic imv1.LogicClient) {
 		return c.ws.SetReadDeadline(time.Now().Add(pongWait))
 	})
 
+	var lastTyping [2]time.Time
+	var typing chan *imv1.TypingRequest
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 	for {
 		_, data, err := c.ws.ReadMessage()
 		if err != nil {
@@ -95,6 +104,46 @@ func (c *conn) readPump(logic imv1.LogicClient) {
 			c.handleMessage(logic, p.Message)
 		case *imv1.Frame_SyncReq:
 			c.handleSync(logic, p.SyncReq)
+		case *imv1.Frame_TypingReq:
+			req := p.TypingReq
+			// 开始和停止分别限流，短输入也能及时停止。
+			slot := 0
+			if req.Active {
+				slot = 1
+			}
+			if req.ConvId == "" || time.Since(lastTyping[slot]) < 500*time.Millisecond {
+				continue
+			}
+			lastTyping[slot] = time.Now()
+			req.UserId = c.userID
+			// 输入状态允许合并。单个慢 RPC 不应阻塞消息、SYNC 或 Pong。
+			if typing == nil {
+				typing = make(chan *imv1.TypingRequest, 1)
+				go forwardTyping(ctx, logic, typing)
+			}
+			// readPump 是唯一生产者，丢弃尚未转发的过期状态。
+			select {
+			case <-typing:
+			default:
+			}
+			typing <- req
+		case *imv1.Frame_PresenceSub:
+			req := p.PresenceSub
+			req.UserId = c.userID
+			h.subscribe(c, req)
+		}
+	}
+}
+
+func forwardTyping(ctx context.Context, logic imv1.LogicClient, queue <-chan *imv1.TypingRequest) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case req := <-queue:
+			rpc, cancel := context.WithTimeout(ctx, time.Second)
+			_, _ = logic.Typing(rpc, req)
+			cancel()
 		}
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"im/internal/config"
 	"im/internal/group"
 	"im/internal/logic"
+	"im/internal/profile"
 	"im/internal/pubsub"
 	"im/internal/route"
 	"im/internal/seq"
@@ -64,15 +65,17 @@ func main() {
 	}
 	grpcSrv := grpc.NewServer()
 	groupSvc := group.NewService(st)
-	logic.Register(grpcSrv, st, alloc, routes, pub, groupSvc)
+	events := logic.Register(grpcSrv, st, alloc, routes, pub, groupSvc)
 
-	// HTTP：/ 走 auth（register/login/refresh），/groups 与 /groups/ 走群管理。
-	// 群路由自带 /groups 前缀，直接挂载，不做 StripPrefix。
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("GET /conversations", logic.DirectConversations(st, []byte(cfg.JWTSecret)))
-	groupMux := group.NewHandlers(groupSvc, []byte(cfg.JWTSecret)).Routes()
+	rootMux.HandleFunc("GET /messages/history", logic.History(st, []byte(cfg.JWTSecret)))
+	rootMux.Handle("/inbox", logic.Inbox(st, []byte(cfg.JWTSecret), events))
+	groupMux := group.NewHandlers(groupSvc, []byte(cfg.JWTSecret)).WithEvents(events.GroupChanged).Routes()
 	rootMux.Handle("/groups", groupMux)
 	rootMux.Handle("/groups/", groupMux)
+	profile.Register(rootMux, st, []byte(cfg.JWTSecret))
+	profile.RegisterContacts(rootMux, st, []byte(cfg.JWTSecret), events.ContactsChanged)
 	rootMux.Handle("/", auth.NewHandlers(st, []byte(cfg.JWTSecret)).Routes())
 	httpSrv := &http.Server{
 		Addr:    cfg.Logic.HTTPAddr,

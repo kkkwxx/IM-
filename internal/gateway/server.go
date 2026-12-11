@@ -85,11 +85,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	connCtx, stopHeartbeat := context.WithCancel(context.Background())
-	go s.heartbeat(connCtx, uid, c.id)
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		s.heartbeat(connCtx, uid, c.id)
+	}()
 	go c.writePump()
-	c.readPump(s.logic) // 阻塞直到连接断开
+	go s.watchPresence(connCtx, c)
+	c.readPump(s.logic, s.hub) // 阻塞直到连接断开
 	stopHeartbeat()
 	s.hub.remove(uid, c)
+	// Renew 可以重新注册路由，故最后一次续期必须先于 Remove 完成。
+	<-heartbeatDone
 	rmCtx, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
 	if err := s.routes.Remove(rmCtx, uid, c.id); err != nil {
 		slog.Warn("route remove failed (TTL will heal)", "user", uid, "err", err)
@@ -119,23 +126,31 @@ func (s *Server) heartbeat(ctx context.Context, uid, connID string) {
 
 // subscribePush 订阅本实例专属频道；go-redis 的 Channel() 自带断线重订阅。
 func (s *Server) subscribePush(ctx context.Context) {
-	sub := s.rdb.Subscribe(ctx, pubsub.Channel(s.cfg.Addr))
+	sub := s.rdb.Subscribe(ctx, pubsub.Channel(s.cfg.Addr), route.PresenceChannel)
+	defer sub.Close()
 	ch := sub.Channel()
 	for {
 		select {
 		case <-ctx.Done():
-			sub.Close()
 			return
 		case msg, ok := <-ch:
 			if !ok {
 				return
+			}
+			if msg.Channel == route.PresenceChannel {
+				s.hub.invalidatePresence(msg.Payload)
+				continue
 			}
 			req := &imv1.PushRequest{}
 			if err := proto.Unmarshal([]byte(msg.Payload), req); err != nil {
 				slog.Warn("bad push payload", "err", err)
 				continue
 			}
-			s.hub.deliver(req.UserId, req.Envelope)
+			if req.Event != nil {
+				s.hub.deliverEvent(req.UserId, req.Event)
+			} else if req.Envelope != nil {
+				s.hub.deliver(req.UserId, req.Envelope)
+			}
 		}
 	}
 }

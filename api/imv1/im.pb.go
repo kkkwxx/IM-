@@ -70,6 +70,86 @@ func (MsgType) EnumDescriptor() ([]byte, []int) {
 	return file_im_v1_im_proto_rawDescGZIP(), []int{0}
 }
 
+// State changes invalidate cached views. They are never timeline messages.
+type EventType int32
+
+const (
+	EventType_EVENT_UNKNOWN                 EventType = 0
+	EventType_GROUP_CREATED                 EventType = 1
+	EventType_GROUP_MEMBER_JOINED           EventType = 2
+	EventType_GROUP_MEMBER_LEFT             EventType = 3
+	EventType_GROUP_MEMBER_KICKED           EventType = 4
+	EventType_GROUP_RENAMED                 EventType = 5
+	EventType_GROUP_DISBANDED               EventType = 6
+	EventType_CONVERSATION_UPDATED          EventType = 10
+	EventType_READ_POSITION_UPDATED         EventType = 11
+	EventType_CONVERSATION_SETTINGS_UPDATED EventType = 12
+	EventType_CONTACTS_UPDATED              EventType = 13
+	EventType_PRESENCE                      EventType = 20
+	EventType_USER_TYPING                   EventType = 22
+)
+
+// Enum value maps for EventType.
+var (
+	EventType_name = map[int32]string{
+		0:  "EVENT_UNKNOWN",
+		1:  "GROUP_CREATED",
+		2:  "GROUP_MEMBER_JOINED",
+		3:  "GROUP_MEMBER_LEFT",
+		4:  "GROUP_MEMBER_KICKED",
+		5:  "GROUP_RENAMED",
+		6:  "GROUP_DISBANDED",
+		10: "CONVERSATION_UPDATED",
+		11: "READ_POSITION_UPDATED",
+		12: "CONVERSATION_SETTINGS_UPDATED",
+		13: "CONTACTS_UPDATED",
+		20: "PRESENCE",
+		22: "USER_TYPING",
+	}
+	EventType_value = map[string]int32{
+		"EVENT_UNKNOWN":                 0,
+		"GROUP_CREATED":                 1,
+		"GROUP_MEMBER_JOINED":           2,
+		"GROUP_MEMBER_LEFT":             3,
+		"GROUP_MEMBER_KICKED":           4,
+		"GROUP_RENAMED":                 5,
+		"GROUP_DISBANDED":               6,
+		"CONVERSATION_UPDATED":          10,
+		"READ_POSITION_UPDATED":         11,
+		"CONVERSATION_SETTINGS_UPDATED": 12,
+		"CONTACTS_UPDATED":              13,
+		"PRESENCE":                      20,
+		"USER_TYPING":                   22,
+	}
+)
+
+func (x EventType) Enum() *EventType {
+	p := new(EventType)
+	*p = x
+	return p
+}
+
+func (x EventType) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (EventType) Descriptor() protoreflect.EnumDescriptor {
+	return file_im_v1_im_proto_enumTypes[1].Descriptor()
+}
+
+func (EventType) Type() protoreflect.EnumType {
+	return &file_im_v1_im_proto_enumTypes[1]
+}
+
+func (x EventType) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use EventType.Descriptor instead.
+func (EventType) EnumDescriptor() ([]byte, []int) {
+	return file_im_v1_im_proto_rawDescGZIP(), []int{1}
+}
+
 // Envelope 是系统内唯一的数据契约：
 // 客户端 WebSocket 二进制帧、gateway->logic、logic->gateway 推送，全部复用同一消息。
 type Envelope struct {
@@ -322,6 +402,7 @@ type PushRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
 	Envelope      *Envelope              `protobuf:"bytes,2,opt,name=envelope,proto3" json:"envelope,omitempty"`
+	Event         *Event                 `protobuf:"bytes,3,opt,name=event,proto3" json:"event,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -370,6 +451,13 @@ func (x *PushRequest) GetEnvelope() *Envelope {
 	return nil
 }
 
+func (x *PushRequest) GetEvent() *Event {
+	if x != nil {
+		return x.Event
+	}
+	return nil
+}
+
 // Frame 是客户端 WS 二进制帧的唯一格式：oneof 保证一帧只有一种载荷。
 type Frame struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -378,6 +466,9 @@ type Frame struct {
 	//	*Frame_Message
 	//	*Frame_SyncReq
 	//	*Frame_SyncResp
+	//	*Frame_Event
+	//	*Frame_TypingReq
+	//	*Frame_PresenceSub
 	Payload       isFrame_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -447,6 +538,33 @@ func (x *Frame) GetSyncResp() *SyncResponse {
 	return nil
 }
 
+func (x *Frame) GetEvent() *Event {
+	if x != nil {
+		if x, ok := x.Payload.(*Frame_Event); ok {
+			return x.Event
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetTypingReq() *TypingRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*Frame_TypingReq); ok {
+			return x.TypingReq
+		}
+	}
+	return nil
+}
+
+func (x *Frame) GetPresenceSub() *PresenceSubscribe {
+	if x != nil {
+		if x, ok := x.Payload.(*Frame_PresenceSub); ok {
+			return x.PresenceSub
+		}
+	}
+	return nil
+}
+
 type isFrame_Payload interface {
 	isFrame_Payload()
 }
@@ -463,11 +581,349 @@ type Frame_SyncResp struct {
 	SyncResp *SyncResponse `protobuf:"bytes,3,opt,name=sync_resp,json=syncResp,proto3,oneof"`
 }
 
+type Frame_Event struct {
+	Event *Event `protobuf:"bytes,4,opt,name=event,proto3,oneof"`
+}
+
+type Frame_TypingReq struct {
+	TypingReq *TypingRequest `protobuf:"bytes,5,opt,name=typing_req,json=typingReq,proto3,oneof"`
+}
+
+type Frame_PresenceSub struct {
+	PresenceSub *PresenceSubscribe `protobuf:"bytes,6,opt,name=presence_sub,json=presenceSub,proto3,oneof"`
+}
+
 func (*Frame_Message) isFrame_Payload() {}
 
 func (*Frame_SyncReq) isFrame_Payload() {}
 
 func (*Frame_SyncResp) isFrame_Payload() {}
+
+func (*Frame_Event) isFrame_Payload() {}
+
+func (*Frame_TypingReq) isFrame_Payload() {}
+
+func (*Frame_PresenceSub) isFrame_Payload() {}
+
+type Event struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Type          EventType              `protobuf:"varint,1,opt,name=type,proto3,enum=im.v1.EventType" json:"type,omitempty"`
+	ConvId        string                 `protobuf:"bytes,2,opt,name=conv_id,json=convId,proto3" json:"conv_id,omitempty"`
+	Uid           string                 `protobuf:"bytes,3,opt,name=uid,proto3" json:"uid,omitempty"`
+	Active        bool                   `protobuf:"varint,4,opt,name=active,proto3" json:"active,omitempty"`
+	Presence      *PresenceSnapshot      `protobuf:"bytes,5,opt,name=presence,proto3" json:"presence,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Event) Reset() {
+	*x = Event{}
+	mi := &file_im_v1_im_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Event) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Event) ProtoMessage() {}
+
+func (x *Event) ProtoReflect() protoreflect.Message {
+	mi := &file_im_v1_im_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Event.ProtoReflect.Descriptor instead.
+func (*Event) Descriptor() ([]byte, []int) {
+	return file_im_v1_im_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *Event) GetType() EventType {
+	if x != nil {
+		return x.Type
+	}
+	return EventType_EVENT_UNKNOWN
+}
+
+func (x *Event) GetConvId() string {
+	if x != nil {
+		return x.ConvId
+	}
+	return ""
+}
+
+func (x *Event) GetUid() string {
+	if x != nil {
+		return x.Uid
+	}
+	return ""
+}
+
+func (x *Event) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+func (x *Event) GetPresence() *PresenceSnapshot {
+	if x != nil {
+		return x.Presence
+	}
+	return nil
+}
+
+type PresenceState struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Uid           string                 `protobuf:"bytes,1,opt,name=uid,proto3" json:"uid,omitempty"`
+	Online        bool                   `protobuf:"varint,2,opt,name=online,proto3" json:"online,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PresenceState) Reset() {
+	*x = PresenceState{}
+	mi := &file_im_v1_im_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PresenceState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PresenceState) ProtoMessage() {}
+
+func (x *PresenceState) ProtoReflect() protoreflect.Message {
+	mi := &file_im_v1_im_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PresenceState.ProtoReflect.Descriptor instead.
+func (*PresenceState) Descriptor() ([]byte, []int) {
+	return file_im_v1_im_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *PresenceState) GetUid() string {
+	if x != nil {
+		return x.Uid
+	}
+	return ""
+}
+
+func (x *PresenceState) GetOnline() bool {
+	if x != nil {
+		return x.Online
+	}
+	return false
+}
+
+type PresenceSnapshot struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Users         []*PresenceState       `protobuf:"bytes,1,rep,name=users,proto3" json:"users,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PresenceSnapshot) Reset() {
+	*x = PresenceSnapshot{}
+	mi := &file_im_v1_im_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PresenceSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PresenceSnapshot) ProtoMessage() {}
+
+func (x *PresenceSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_im_v1_im_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PresenceSnapshot.ProtoReflect.Descriptor instead.
+func (*PresenceSnapshot) Descriptor() ([]byte, []int) {
+	return file_im_v1_im_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *PresenceSnapshot) GetUsers() []*PresenceState {
+	if x != nil {
+		return x.Users
+	}
+	return nil
+}
+
+type PresenceSubscribe struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ConvIds       []string               `protobuf:"bytes,1,rep,name=conv_ids,json=convIds,proto3" json:"conv_ids,omitempty"`
+	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // authenticated by Gateway
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PresenceSubscribe) Reset() {
+	*x = PresenceSubscribe{}
+	mi := &file_im_v1_im_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PresenceSubscribe) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PresenceSubscribe) ProtoMessage() {}
+
+func (x *PresenceSubscribe) ProtoReflect() protoreflect.Message {
+	mi := &file_im_v1_im_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PresenceSubscribe.ProtoReflect.Descriptor instead.
+func (*PresenceSubscribe) Descriptor() ([]byte, []int) {
+	return file_im_v1_im_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *PresenceSubscribe) GetConvIds() []string {
+	if x != nil {
+		return x.ConvIds
+	}
+	return nil
+}
+
+func (x *PresenceSubscribe) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+type TypingRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ConvId        string                 `protobuf:"bytes,1,opt,name=conv_id,json=convId,proto3" json:"conv_id,omitempty"`
+	Active        bool                   `protobuf:"varint,2,opt,name=active,proto3" json:"active,omitempty"`
+	UserId        string                 `protobuf:"bytes,3,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // authenticated by Gateway
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TypingRequest) Reset() {
+	*x = TypingRequest{}
+	mi := &file_im_v1_im_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TypingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TypingRequest) ProtoMessage() {}
+
+func (x *TypingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_im_v1_im_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TypingRequest.ProtoReflect.Descriptor instead.
+func (*TypingRequest) Descriptor() ([]byte, []int) {
+	return file_im_v1_im_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *TypingRequest) GetConvId() string {
+	if x != nil {
+		return x.ConvId
+	}
+	return ""
+}
+
+func (x *TypingRequest) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+func (x *TypingRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+type TypingResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TypingResponse) Reset() {
+	*x = TypingResponse{}
+	mi := &file_im_v1_im_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TypingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TypingResponse) ProtoMessage() {}
+
+func (x *TypingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_im_v1_im_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TypingResponse.ProtoReflect.Descriptor instead.
+func (*TypingResponse) Descriptor() ([]byte, []int) {
+	return file_im_v1_im_proto_rawDescGZIP(), []int{10}
+}
 
 // 增量同步：拉取会话中 seq > since 的消息，游标分页。
 type SyncRequest struct {
@@ -482,7 +938,7 @@ type SyncRequest struct {
 
 func (x *SyncRequest) Reset() {
 	*x = SyncRequest{}
-	mi := &file_im_v1_im_proto_msgTypes[5]
+	mi := &file_im_v1_im_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -494,7 +950,7 @@ func (x *SyncRequest) String() string {
 func (*SyncRequest) ProtoMessage() {}
 
 func (x *SyncRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_im_v1_im_proto_msgTypes[5]
+	mi := &file_im_v1_im_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -507,7 +963,7 @@ func (x *SyncRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncRequest.ProtoReflect.Descriptor instead.
 func (*SyncRequest) Descriptor() ([]byte, []int) {
-	return file_im_v1_im_proto_rawDescGZIP(), []int{5}
+	return file_im_v1_im_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SyncRequest) GetConvId() string {
@@ -549,7 +1005,7 @@ type SyncResponse struct {
 
 func (x *SyncResponse) Reset() {
 	*x = SyncResponse{}
-	mi := &file_im_v1_im_proto_msgTypes[6]
+	mi := &file_im_v1_im_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -561,7 +1017,7 @@ func (x *SyncResponse) String() string {
 func (*SyncResponse) ProtoMessage() {}
 
 func (x *SyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_im_v1_im_proto_msgTypes[6]
+	mi := &file_im_v1_im_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -574,7 +1030,7 @@ func (x *SyncResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncResponse.ProtoReflect.Descriptor instead.
 func (*SyncResponse) Descriptor() ([]byte, []int) {
-	return file_im_v1_im_proto_rawDescGZIP(), []int{6}
+	return file_im_v1_im_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *SyncResponse) GetConvId() string {
@@ -623,15 +1079,39 @@ const file_im_v1_im_proto_rawDesc = "" +
 	"\x06msg_id\x18\x01 \x01(\tR\x05msgId\x12\x1c\n" +
 	"\tdelivered\x18\x02 \x01(\bR\tdelivered\x12\x10\n" +
 	"\x03seq\x18\x03 \x01(\x04R\x03seq\x12+\n" +
-	"\benvelope\x18\x04 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\"S\n" +
+	"\benvelope\x18\x04 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\"w\n" +
 	"\vPushRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12+\n" +
-	"\benvelope\x18\x02 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\"\xa4\x01\n" +
+	"\benvelope\x18\x02 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\x12\"\n" +
+	"\x05event\x18\x03 \x01(\v2\f.im.v1.EventR\x05event\"\xc0\x02\n" +
 	"\x05Frame\x12+\n" +
 	"\amessage\x18\x01 \x01(\v2\x0f.im.v1.EnvelopeH\x00R\amessage\x12/\n" +
 	"\bsync_req\x18\x02 \x01(\v2\x12.im.v1.SyncRequestH\x00R\asyncReq\x122\n" +
-	"\tsync_resp\x18\x03 \x01(\v2\x13.im.v1.SyncResponseH\x00R\bsyncRespB\t\n" +
-	"\apayload\"k\n" +
+	"\tsync_resp\x18\x03 \x01(\v2\x13.im.v1.SyncResponseH\x00R\bsyncResp\x12$\n" +
+	"\x05event\x18\x04 \x01(\v2\f.im.v1.EventH\x00R\x05event\x125\n" +
+	"\n" +
+	"typing_req\x18\x05 \x01(\v2\x14.im.v1.TypingRequestH\x00R\ttypingReq\x12=\n" +
+	"\fpresence_sub\x18\x06 \x01(\v2\x18.im.v1.PresenceSubscribeH\x00R\vpresenceSubB\t\n" +
+	"\apayload\"\xa5\x01\n" +
+	"\x05Event\x12$\n" +
+	"\x04type\x18\x01 \x01(\x0e2\x10.im.v1.EventTypeR\x04type\x12\x17\n" +
+	"\aconv_id\x18\x02 \x01(\tR\x06convId\x12\x10\n" +
+	"\x03uid\x18\x03 \x01(\tR\x03uid\x12\x16\n" +
+	"\x06active\x18\x04 \x01(\bR\x06active\x123\n" +
+	"\bpresence\x18\x05 \x01(\v2\x17.im.v1.PresenceSnapshotR\bpresence\"9\n" +
+	"\rPresenceState\x12\x10\n" +
+	"\x03uid\x18\x01 \x01(\tR\x03uid\x12\x16\n" +
+	"\x06online\x18\x02 \x01(\bR\x06online\">\n" +
+	"\x10PresenceSnapshot\x12*\n" +
+	"\x05users\x18\x01 \x03(\v2\x14.im.v1.PresenceStateR\x05users\"G\n" +
+	"\x11PresenceSubscribe\x12\x19\n" +
+	"\bconv_ids\x18\x01 \x03(\tR\aconvIds\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\"Y\n" +
+	"\rTypingRequest\x12\x17\n" +
+	"\aconv_id\x18\x01 \x01(\tR\x06convId\x12\x16\n" +
+	"\x06active\x18\x02 \x01(\bR\x06active\x12\x17\n" +
+	"\auser_id\x18\x03 \x01(\tR\x06userId\"\x10\n" +
+	"\x0eTypingResponse\"k\n" +
 	"\vSyncRequest\x12\x17\n" +
 	"\aconv_id\x18\x01 \x01(\tR\x06convId\x12\x14\n" +
 	"\x05since\x18\x02 \x01(\x04R\x05since\x12\x14\n" +
@@ -644,10 +1124,27 @@ const file_im_v1_im_proto_rawDesc = "" +
 	"\aMsgType\x12\x18\n" +
 	"\x14MSG_TYPE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rMSG_TYPE_TEXT\x10\x01\x12\x13\n" +
-	"\x0fMSG_TYPE_SYSTEM\x10\x022~\n" +
+	"\x0fMSG_TYPE_SYSTEM\x10\x02*\xaf\x02\n" +
+	"\tEventType\x12\x11\n" +
+	"\rEVENT_UNKNOWN\x10\x00\x12\x11\n" +
+	"\rGROUP_CREATED\x10\x01\x12\x17\n" +
+	"\x13GROUP_MEMBER_JOINED\x10\x02\x12\x15\n" +
+	"\x11GROUP_MEMBER_LEFT\x10\x03\x12\x17\n" +
+	"\x13GROUP_MEMBER_KICKED\x10\x04\x12\x11\n" +
+	"\rGROUP_RENAMED\x10\x05\x12\x13\n" +
+	"\x0fGROUP_DISBANDED\x10\x06\x12\x18\n" +
+	"\x14CONVERSATION_UPDATED\x10\n" +
+	"\x12\x19\n" +
+	"\x15READ_POSITION_UPDATED\x10\v\x12!\n" +
+	"\x1dCONVERSATION_SETTINGS_UPDATED\x10\f\x12\x14\n" +
+	"\x10CONTACTS_UPDATED\x10\r\x12\f\n" +
+	"\bPRESENCE\x10\x14\x12\x0f\n" +
+	"\vUSER_TYPING\x10\x162\xf1\x01\n" +
 	"\x05Logic\x12D\n" +
 	"\vSendMessage\x12\x19.im.v1.SendMessageRequest\x1a\x1a.im.v1.SendMessageResponse\x12/\n" +
-	"\x04Sync\x12\x12.im.v1.SyncRequest\x1a\x13.im.v1.SyncResponseB\rZ\vim/api/imv1b\x06proto3"
+	"\x04Sync\x12\x12.im.v1.SyncRequest\x1a\x13.im.v1.SyncResponse\x12:\n" +
+	"\x05Watch\x12\x18.im.v1.PresenceSubscribe\x1a\x17.im.v1.PresenceSnapshot\x125\n" +
+	"\x06Typing\x12\x14.im.v1.TypingRequest\x1a\x15.im.v1.TypingResponseB\rZ\vim/api/imv1b\x06proto3"
 
 var (
 	file_im_v1_im_proto_rawDescOnce sync.Once
@@ -661,36 +1158,54 @@ func file_im_v1_im_proto_rawDescGZIP() []byte {
 	return file_im_v1_im_proto_rawDescData
 }
 
-var file_im_v1_im_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_im_v1_im_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_im_v1_im_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_im_v1_im_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_im_v1_im_proto_goTypes = []any{
 	(MsgType)(0),                // 0: im.v1.MsgType
-	(*Envelope)(nil),            // 1: im.v1.Envelope
-	(*SendMessageRequest)(nil),  // 2: im.v1.SendMessageRequest
-	(*SendMessageResponse)(nil), // 3: im.v1.SendMessageResponse
-	(*PushRequest)(nil),         // 4: im.v1.PushRequest
-	(*Frame)(nil),               // 5: im.v1.Frame
-	(*SyncRequest)(nil),         // 6: im.v1.SyncRequest
-	(*SyncResponse)(nil),        // 7: im.v1.SyncResponse
+	(EventType)(0),              // 1: im.v1.EventType
+	(*Envelope)(nil),            // 2: im.v1.Envelope
+	(*SendMessageRequest)(nil),  // 3: im.v1.SendMessageRequest
+	(*SendMessageResponse)(nil), // 4: im.v1.SendMessageResponse
+	(*PushRequest)(nil),         // 5: im.v1.PushRequest
+	(*Frame)(nil),               // 6: im.v1.Frame
+	(*Event)(nil),               // 7: im.v1.Event
+	(*PresenceState)(nil),       // 8: im.v1.PresenceState
+	(*PresenceSnapshot)(nil),    // 9: im.v1.PresenceSnapshot
+	(*PresenceSubscribe)(nil),   // 10: im.v1.PresenceSubscribe
+	(*TypingRequest)(nil),       // 11: im.v1.TypingRequest
+	(*TypingResponse)(nil),      // 12: im.v1.TypingResponse
+	(*SyncRequest)(nil),         // 13: im.v1.SyncRequest
+	(*SyncResponse)(nil),        // 14: im.v1.SyncResponse
 }
 var file_im_v1_im_proto_depIdxs = []int32{
 	0,  // 0: im.v1.Envelope.type:type_name -> im.v1.MsgType
-	1,  // 1: im.v1.SendMessageRequest.envelope:type_name -> im.v1.Envelope
-	1,  // 2: im.v1.SendMessageResponse.envelope:type_name -> im.v1.Envelope
-	1,  // 3: im.v1.PushRequest.envelope:type_name -> im.v1.Envelope
-	1,  // 4: im.v1.Frame.message:type_name -> im.v1.Envelope
-	6,  // 5: im.v1.Frame.sync_req:type_name -> im.v1.SyncRequest
-	7,  // 6: im.v1.Frame.sync_resp:type_name -> im.v1.SyncResponse
-	1,  // 7: im.v1.SyncResponse.messages:type_name -> im.v1.Envelope
-	2,  // 8: im.v1.Logic.SendMessage:input_type -> im.v1.SendMessageRequest
-	6,  // 9: im.v1.Logic.Sync:input_type -> im.v1.SyncRequest
-	3,  // 10: im.v1.Logic.SendMessage:output_type -> im.v1.SendMessageResponse
-	7,  // 11: im.v1.Logic.Sync:output_type -> im.v1.SyncResponse
-	10, // [10:12] is the sub-list for method output_type
-	8,  // [8:10] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	2,  // 1: im.v1.SendMessageRequest.envelope:type_name -> im.v1.Envelope
+	2,  // 2: im.v1.SendMessageResponse.envelope:type_name -> im.v1.Envelope
+	2,  // 3: im.v1.PushRequest.envelope:type_name -> im.v1.Envelope
+	7,  // 4: im.v1.PushRequest.event:type_name -> im.v1.Event
+	2,  // 5: im.v1.Frame.message:type_name -> im.v1.Envelope
+	13, // 6: im.v1.Frame.sync_req:type_name -> im.v1.SyncRequest
+	14, // 7: im.v1.Frame.sync_resp:type_name -> im.v1.SyncResponse
+	7,  // 8: im.v1.Frame.event:type_name -> im.v1.Event
+	11, // 9: im.v1.Frame.typing_req:type_name -> im.v1.TypingRequest
+	10, // 10: im.v1.Frame.presence_sub:type_name -> im.v1.PresenceSubscribe
+	1,  // 11: im.v1.Event.type:type_name -> im.v1.EventType
+	9,  // 12: im.v1.Event.presence:type_name -> im.v1.PresenceSnapshot
+	8,  // 13: im.v1.PresenceSnapshot.users:type_name -> im.v1.PresenceState
+	2,  // 14: im.v1.SyncResponse.messages:type_name -> im.v1.Envelope
+	3,  // 15: im.v1.Logic.SendMessage:input_type -> im.v1.SendMessageRequest
+	13, // 16: im.v1.Logic.Sync:input_type -> im.v1.SyncRequest
+	10, // 17: im.v1.Logic.Watch:input_type -> im.v1.PresenceSubscribe
+	11, // 18: im.v1.Logic.Typing:input_type -> im.v1.TypingRequest
+	4,  // 19: im.v1.Logic.SendMessage:output_type -> im.v1.SendMessageResponse
+	14, // 20: im.v1.Logic.Sync:output_type -> im.v1.SyncResponse
+	9,  // 21: im.v1.Logic.Watch:output_type -> im.v1.PresenceSnapshot
+	12, // 22: im.v1.Logic.Typing:output_type -> im.v1.TypingResponse
+	19, // [19:23] is the sub-list for method output_type
+	15, // [15:19] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_im_v1_im_proto_init() }
@@ -702,14 +1217,17 @@ func file_im_v1_im_proto_init() {
 		(*Frame_Message)(nil),
 		(*Frame_SyncReq)(nil),
 		(*Frame_SyncResp)(nil),
+		(*Frame_Event)(nil),
+		(*Frame_TypingReq)(nil),
+		(*Frame_PresenceSub)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_im_v1_im_proto_rawDesc), len(file_im_v1_im_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   7,
+			NumEnums:      2,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

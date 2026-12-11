@@ -31,6 +31,8 @@ enum MsgType {
 service Logic {
   rpc SendMessage(SendMessageRequest) returns (SendMessageResponse);
   rpc Sync(SyncRequest) returns (SyncResponse);
+  rpc Watch(PresenceSubscribe) returns (PresenceSnapshot);
+  rpc Typing(TypingRequest) returns (TypingResponse);
 }
 
 message SendMessageRequest {
@@ -49,6 +51,7 @@ message SendMessageResponse {
 message PushRequest {
   string user_id = 1;
   Envelope envelope = 2;
+  Event event = 3;
 }
 
 // Frame 是客户端 WS 二进制帧的唯一格式：oneof 保证一帧只有一种载荷。
@@ -57,8 +60,51 @@ message Frame {
     Envelope message = 1;
     SyncRequest sync_req = 2;
     SyncResponse sync_resp = 3;
+    Event event = 4;
+    TypingRequest typing_req = 5;
+    PresenceSubscribe presence_sub = 6;
   }
 }
+
+// State changes invalidate cached views. They are never timeline messages.
+enum EventType {
+  EVENT_UNKNOWN = 0;
+  GROUP_CREATED = 1;
+  GROUP_MEMBER_JOINED = 2;
+  GROUP_MEMBER_LEFT = 3;
+  GROUP_MEMBER_KICKED = 4;
+  GROUP_RENAMED = 5;
+  GROUP_DISBANDED = 6;
+  CONVERSATION_UPDATED = 10;
+  READ_POSITION_UPDATED = 11;
+  CONVERSATION_SETTINGS_UPDATED = 12;
+  CONTACTS_UPDATED = 13;
+  PRESENCE = 20;
+  USER_TYPING = 22;
+}
+
+message Event {
+  EventType type = 1;
+  string conv_id = 2;
+  string uid = 3;
+  bool active = 4;
+  PresenceSnapshot presence = 5;
+}
+message PresenceState {
+  string uid = 1;
+  bool online = 2;
+}
+message PresenceSnapshot { repeated PresenceState users = 1; }
+message PresenceSubscribe {
+  repeated string conv_ids = 1;
+  string user_id = 2; // authenticated by Gateway
+}
+message TypingRequest {
+  string conv_id = 1;
+  bool active = 2;
+  string user_id = 3; // authenticated by Gateway
+}
+message TypingResponse {}
 
 // 增量同步：拉取会话中 seq > since 的消息，游标分页。
 message SyncRequest {

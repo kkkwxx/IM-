@@ -22,6 +22,7 @@ import (
 
 // 窄接口：logic 只依赖它用到的存储/发号能力，单测可用假件模拟每一步失败。
 type messageStore interface {
+	KnownDirectIDs(context.Context, []string) ([]string, error)
 	FindUID(ctx context.Context, username string) (string, error)
 	GetByMsgID(ctx context.Context, convID, msgID string) (*store.Message, error)
 	InsertMessage(ctx context.Context, m *store.Message) error
@@ -34,6 +35,7 @@ type seqAllocator interface {
 }
 
 type routeLookup interface {
+	Online(context.Context, []string) (map[string]bool, error)
 	Lookup(ctx context.Context, uid string) ([]string, error)
 }
 
@@ -344,6 +346,8 @@ func (s *Service) Sync(ctx context.Context, req *imv1.SyncRequest) (*imv1.SyncRe
 }
 
 // Register 把业务服务挂到 gRPC server。
-func Register(srv *grpc.Server, st messageStore, alloc seqAllocator, routes routeLookup, pub publisher, groups groupAccess) {
-	imv1.RegisterLogicServer(srv, NewService(st, alloc, routes, pub, groups))
+func Register(srv *grpc.Server, st messageStore, alloc seqAllocator, routes routeLookup, pub publisher, groups groupAccess) *Service {
+	svc := NewService(st, alloc, routes, pub, groups)
+	imv1.RegisterLogicServer(srv, svc)
+	return svc
 }

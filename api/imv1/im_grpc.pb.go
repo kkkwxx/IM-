@@ -21,6 +21,8 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	Logic_SendMessage_FullMethodName = "/im.v1.Logic/SendMessage"
 	Logic_Sync_FullMethodName        = "/im.v1.Logic/Sync"
+	Logic_Watch_FullMethodName       = "/im.v1.Logic/Watch"
+	Logic_Typing_FullMethodName      = "/im.v1.Logic/Typing"
 )
 
 // LogicClient is the client API for Logic service.
@@ -31,6 +33,8 @@ const (
 type LogicClient interface {
 	SendMessage(ctx context.Context, in *SendMessageRequest, opts ...grpc.CallOption) (*SendMessageResponse, error)
 	Sync(ctx context.Context, in *SyncRequest, opts ...grpc.CallOption) (*SyncResponse, error)
+	Watch(ctx context.Context, in *PresenceSubscribe, opts ...grpc.CallOption) (*PresenceSnapshot, error)
+	Typing(ctx context.Context, in *TypingRequest, opts ...grpc.CallOption) (*TypingResponse, error)
 }
 
 type logicClient struct {
@@ -61,6 +65,26 @@ func (c *logicClient) Sync(ctx context.Context, in *SyncRequest, opts ...grpc.Ca
 	return out, nil
 }
 
+func (c *logicClient) Watch(ctx context.Context, in *PresenceSubscribe, opts ...grpc.CallOption) (*PresenceSnapshot, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PresenceSnapshot)
+	err := c.cc.Invoke(ctx, Logic_Watch_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *logicClient) Typing(ctx context.Context, in *TypingRequest, opts ...grpc.CallOption) (*TypingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TypingResponse)
+	err := c.cc.Invoke(ctx, Logic_Typing_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // LogicServer is the server API for Logic service.
 // All implementations must embed UnimplementedLogicServer
 // for forward compatibility.
@@ -69,6 +93,8 @@ func (c *logicClient) Sync(ctx context.Context, in *SyncRequest, opts ...grpc.Ca
 type LogicServer interface {
 	SendMessage(context.Context, *SendMessageRequest) (*SendMessageResponse, error)
 	Sync(context.Context, *SyncRequest) (*SyncResponse, error)
+	Watch(context.Context, *PresenceSubscribe) (*PresenceSnapshot, error)
+	Typing(context.Context, *TypingRequest) (*TypingResponse, error)
 	mustEmbedUnimplementedLogicServer()
 }
 
@@ -84,6 +110,12 @@ func (UnimplementedLogicServer) SendMessage(context.Context, *SendMessageRequest
 }
 func (UnimplementedLogicServer) Sync(context.Context, *SyncRequest) (*SyncResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Sync not implemented")
+}
+func (UnimplementedLogicServer) Watch(context.Context, *PresenceSubscribe) (*PresenceSnapshot, error) {
+	return nil, status.Error(codes.Unimplemented, "method Watch not implemented")
+}
+func (UnimplementedLogicServer) Typing(context.Context, *TypingRequest) (*TypingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Typing not implemented")
 }
 func (UnimplementedLogicServer) mustEmbedUnimplementedLogicServer() {}
 func (UnimplementedLogicServer) testEmbeddedByValue()               {}
@@ -142,6 +174,42 @@ func _Logic_Sync_Handler(srv interface{}, ctx context.Context, dec func(interfac
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Logic_Watch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PresenceSubscribe)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LogicServer).Watch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Logic_Watch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LogicServer).Watch(ctx, req.(*PresenceSubscribe))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Logic_Typing_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TypingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LogicServer).Typing(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Logic_Typing_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LogicServer).Typing(ctx, req.(*TypingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Logic_ServiceDesc is the grpc.ServiceDesc for Logic service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -156,6 +224,14 @@ var Logic_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Sync",
 			Handler:    _Logic_Sync_Handler,
+		},
+		{
+			MethodName: "Watch",
+			Handler:    _Logic_Watch_Handler,
+		},
+		{
+			MethodName: "Typing",
+			Handler:    _Logic_Typing_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

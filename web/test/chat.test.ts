@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mergeHistory, recordReceipt } from '../src/history.ts'
+import { mergeHistory, recordReceipt, retain } from '../src/history.ts'
 import type { Message } from '../src/protocol.ts'
 
 function message(seq: bigint, msgId = `id-${seq}`): Message {
@@ -29,4 +29,15 @@ test('confirms an outbox entry only when sender, receiver, ID and content match'
   assert.deepEqual(recordReceipt(pending, { ...receipt, from: 'bob', to: 'alice' }, 'alice'), pending)
   assert.deepEqual(recordReceipt(pending, { ...receipt, content: '其他内容' }, 'alice'), pending)
   assert.deepEqual(recordReceipt(pending, receipt, 'alice'), [])
+})
+
+test('retained windows protect the active chat and cap cold histories', () => {
+  const cold = Array.from({ length: 12 }, (_, i) => String(i))
+  const history = { messages: Array.from({ length: 300 }, (_, i) => message(BigInt(i + 1))), cursor: 300n }
+  const windows = Object.fromEntries([...cold, 'selected'].map(id => [id, history]))
+  const kept = retain(windows, 'selected', cold)
+  assert.equal(Object.keys(kept).length, 10)
+  assert.equal(kept.selected.messages.length, 300)
+  assert.equal(kept['0'].messages[0].seq, 101n)
+  assert.equal(kept['10'], undefined)
 })

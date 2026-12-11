@@ -61,3 +61,55 @@ test('a later page cannot certify a missing earlier page on disk', async () => {
   assert.equal((await cache.read())[0].history.cursor, 101n)
   cache.close()
 })
+
+test('old pages cannot advance sync and incomplete ranges miss the cache', async () => {
+  const db = await openCache('alice', 'pages')
+  const msgs = [1n, 3n, 5n, 9n].map(seq => ({ ...message, seq }))
+  await db.savePage('g:team', 0n, { messages: msgs.slice(2), hasMore: true })
+  assert.equal(await db.page('g:team', 5n), undefined)
+  await db.savePage('g:team', 5n, { messages: msgs.slice(0, 2), hasMore: false })
+  assert.deepEqual((await db.page('g:team', 5n))?.messages, msgs.slice(0, 2))
+  const [meta] = await db.read()
+  assert.equal(meta.history.cursor, 9n)
+  assert.deepEqual(meta.history.messages, [])
+  await db.draft('g:team', 'draft')
+  await db.enqueue('g:team', entry)
+  await db.trim(0)
+  assert.equal(await db.page('g:team', 0n), undefined)
+  assert.equal((await db.read())[0].draft, 'draft')
+  assert.equal((await db.read())[0].pending.length, 1)
+  db.close()
+})
+
+test('native v1 upgrade splits rows and retains old drafts and outbox', async () => {
+  const name = JSON.stringify(['im', 'upgrade', 'alice'])
+  await new Promise<void>((resolve, reject) => {
+    const req = indexedDB.open(name, 1)
+    req.onupgradeneeded = () => {
+      const db = req.result
+      db.createObjectStore('drafts', { keyPath: 'id' }).put({ id: entry.peer, draft: 'draft', peer: entry.peer })
+      db.createObjectStore('rows', { keyPath: 'id' }).put({ id: entry.peer, pending: [entry],
+        history: { cursor: message.seq, messages: [message] } })
+    }
+    req.onerror = () => reject(req.error)
+    req.onsuccess = () => { req.result.close(); resolve() }
+  })
+  const cache = await openCache('alice', 'upgrade')
+  const [row] = await cache.read()
+  assert.equal(row.draft, 'draft')
+  assert.equal(row.pending.length, 1)
+  assert.equal((await cache.page(entry.peer, 0n))?.messages[0].seq, message.seq)
+  cache.close()
+})
+
+test('tail follows confirmed live pushes without bridging missing sequences', async () => {
+  const db = await openCache('alice', 'tail')
+  const id = entry.peer
+  await db.savePage(id, 0n, { messages: [], hasMore: false })
+  await db.receive(id, [{ ...message, seq: 1n }], false, 0n)
+  await db.receive(id, [{ ...message, seq: 3n }], false, 1n)
+  assert.deepEqual((await db.page(id, 0n))?.messages.map(m => m.seq), [1n])
+  await db.receive(id, [{ ...message, seq: 2n }], true, 1n)
+  assert.deepEqual((await db.page(id, 0n))?.messages.map(m => m.seq), [1n, 2n, 3n])
+  db.close()
+})

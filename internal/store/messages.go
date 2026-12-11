@@ -128,3 +128,14 @@ func (s *Store) ListMessages(ctx context.Context, convID string, since int64, li
 		convID, since, limit)
 	return ms, err
 }
+
+// HistoryPage returns a descending page of settled messages, excluding before.
+// Zero starts at the newest settled message.
+func (s *Store) HistoryPage(ctx context.Context, id string, before int64, limit int) ([]Message, error) {
+	var ms []Message
+	err := s.db.SelectContext(ctx, &ms, `SELECT m.id,m.conv_id,m.seq,m.msg_id,m.sender,m.content,m.hop,m.created_at
+ FROM messages m JOIN message_sync_watermarks w ON w.conv_id=m.conv_id
+ WHERE m.conv_id=? AND m.seq<=w.settled_seq AND (?=0 OR m.seq<?)
+ ORDER BY m.seq DESC LIMIT ?`, id, before, before, limit)
+	return ms, err
+}

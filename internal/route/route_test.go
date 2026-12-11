@@ -210,3 +210,52 @@ func TestConcurrentRegisterRenewRemove(t *testing.T) {
 		t.Fatalf("all fields removed, got %q", got)
 	}
 }
+
+func TestPresenceEdgesAndOnline(t *testing.T) {
+	tb, rdb, uid := testTable(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	sub := rdb.Subscribe(ctx, PresenceChannel)
+	defer sub.Close()
+	if _, err := sub.Receive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{tb.Register(ctx, uid, "one", "a"), tb.Renew(ctx, uid, "one", "a"), tb.Register(ctx, uid, "two", "b"), tb.Remove(ctx, uid, "one")} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	states, err := tb.Online(ctx, []string{uid, uid + "offline"})
+	if err != nil || !states[uid] || states[uid+"offline"] {
+		t.Fatal(states, err)
+	}
+	if err := tb.Remove(ctx, uid, "two"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Remove(ctx, uid, "two"); err != nil {
+		t.Fatal(err)
+	}
+	states, err = tb.Online(ctx, []string{uid})
+	if err != nil || states[uid] {
+		t.Fatal(states, err)
+	}
+	if err := rdb.Publish(ctx, PresenceChannel, uid+"done").Err(); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for {
+		msg, err := sub.ReceiveMessage(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if msg.Payload == uid+"done" {
+			break
+		}
+		if msg.Payload == uid {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatalf("want two transitions, got %d", count)
+	}
+}

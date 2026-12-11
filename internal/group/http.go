@@ -1,8 +1,10 @@
 package group
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"im/api/imv1"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,12 +16,24 @@ import (
 )
 
 type Handlers struct {
+	notify func(context.Context, imv1.EventType, string, string)
 	svc    *Service
 	secret []byte
 }
 
 func NewHandlers(svc *Service, secret []byte) *Handlers {
 	return &Handlers{svc: svc, secret: secret}
+}
+
+func (h *Handlers) WithEvents(fn func(context.Context, imv1.EventType, string, string)) *Handlers {
+	h.notify = fn
+	return h
+}
+
+func (h *Handlers) changed(r *http.Request, kind imv1.EventType, gid, uid string) {
+	if h.notify != nil {
+		h.notify(r.Context(), kind, gid, uid)
+	}
 }
 
 func (h *Handlers) Routes() *http.ServeMux {
@@ -140,6 +154,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		writeGroupErr(w, err)
 		return
 	}
+	h.changed(r, imv1.EventType_GROUP_CREATED, g.ID, uid)
 	writeJSON(w, http.StatusCreated, toGroupJSON(*g))
 }
 
@@ -188,6 +203,7 @@ func (h *Handlers) rename(w http.ResponseWriter, r *http.Request) {
 		writeGroupErr(w, err)
 		return
 	}
+	h.changed(r, imv1.EventType_GROUP_RENAMED, r.PathValue("id"), uid)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -223,6 +239,9 @@ func (h *Handlers) invite(w http.ResponseWriter, r *http.Request) {
 		writeGroupErr(w, err)
 		return
 	}
+	if added > 0 {
+		h.changed(r, imv1.EventType_GROUP_MEMBER_JOINED, r.PathValue("id"), uid)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"added": added})
 }
 
@@ -235,6 +254,7 @@ func (h *Handlers) kick(w http.ResponseWriter, r *http.Request) {
 		writeGroupErr(w, err)
 		return
 	}
+	h.changed(r, imv1.EventType_GROUP_MEMBER_KICKED, r.PathValue("id"), r.PathValue("uid"))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -247,6 +267,7 @@ func (h *Handlers) leave(w http.ResponseWriter, r *http.Request) {
 		writeGroupErr(w, err)
 		return
 	}
+	h.changed(r, imv1.EventType_GROUP_MEMBER_LEFT, r.PathValue("id"), uid)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -259,5 +280,6 @@ func (h *Handlers) disband(w http.ResponseWriter, r *http.Request) {
 		writeGroupErr(w, err)
 		return
 	}
+	h.changed(r, imv1.EventType_GROUP_DISBANDED, r.PathValue("id"), uid)
 	w.WriteHeader(http.StatusNoContent)
 }

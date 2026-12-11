@@ -78,6 +78,7 @@ func (f *fakeRoutes) has(uid string) bool {
 // loopbackLogic 模拟 logic+Push 回路：领 seq 后投递给本 hub 上的接收者。
 // 用它隔离测试 gateway 的 WS 接入与推送链路，不依赖真实 logic 进程。
 type loopbackLogic struct {
+	imv1.LogicClient
 	h       *hub
 	seq     atomic.Uint64
 	mu      sync.Mutex
@@ -244,6 +245,7 @@ func TestEndToEndSingleChat(t *testing.T) {
 
 	alice := dialTestClient(t, srv.URL, "alice")
 	bob := dialTestClient(t, srv.URL, "bob")
+	waitForRoute(t, s.routes.(*fakeRoutes), "bob", true)
 
 	sendText(t, alice, "alice", "bob", "hello bob")
 	got := readEnv(t, bob)
@@ -292,6 +294,7 @@ func TestFromIsForcedToConnIdentity(t *testing.T) {
 
 	alice := dialTestClient(t, srv.URL, "alice")
 	bob := dialTestClient(t, srv.URL, "bob")
+	waitForRoute(t, s.routes.(*fakeRoutes), "bob", true)
 
 	// alice 伪造 from=mallory，gateway 必须改写回 alice
 	sendText(t, alice, "mallory", "bob", "spoofed")

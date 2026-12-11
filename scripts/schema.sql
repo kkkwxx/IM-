@@ -60,6 +60,17 @@ CREATE TABLE IF NOT EXISTS users (
   UNIQUE KEY uk_username (username)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- M4.4 资料独立于账号，旧账号首次编辑时才创建资料行。
+CREATE TABLE IF NOT EXISTS user_profiles (
+  user_id    BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  nickname   VARCHAR(32) NOT NULL DEFAULT '',
+  avatar_key CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  avatar_png MEDIUMBLOB NULL,
+  UNIQUE KEY uk_profile_avatar (avatar_key),
+  KEY idx_profile_nickname (nickname),
+  CONSTRAINT fk_profile_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- refresh token 只存 SHA-256 哈希：库泄露也拿不到可用 token；可吊销是它相对 JWT 的核心价值
 CREATE TABLE IF NOT EXISTS refresh_tokens (
   id         BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -89,4 +100,27 @@ CREATE TABLE IF NOT EXISTS group_members (
   joined_at DATETIME(3) NOT NULL,
   PRIMARY KEY (group_id, uid),
   KEY idx_uid_group (uid, group_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS inbox_settings (
+  uid VARBINARY(128) NOT NULL,
+  conv_id VARCHAR(516) COLLATE utf8mb4_0900_bin NOT NULL,
+  read_seq BIGINT NOT NULL DEFAULT 0,
+  pinned BOOLEAN NOT NULL DEFAULT FALSE,
+  muted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (uid, conv_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- M4.4 联系人关系：每对账号只保留一行，拒绝或移除后保留版本。
+CREATE TABLE IF NOT EXISTS user_contacts (
+  user_low_id  BIGINT UNSIGNED NOT NULL,
+  user_high_id BIGINT UNSIGNED NOT NULL,
+  requester_id BIGINT UNSIGNED NOT NULL,
+  state ENUM('pending', 'accepted', 'rejected', 'removed') NOT NULL,
+  version BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (user_low_id, user_high_id),
+  KEY idx_contact_low_state (user_low_id, state, user_high_id, requester_id),
+  KEY idx_contact_high_state (user_high_id, state, user_low_id, requester_id),
+  CONSTRAINT fk_contact_low_user FOREIGN KEY (user_low_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_contact_high_user FOREIGN KEY (user_high_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

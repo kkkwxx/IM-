@@ -2,6 +2,7 @@ import protobuf from 'protobufjs'
 
 export const TEXT = 1
 export const SYSTEM = 2
+export const CONTACTS_UPDATED = 13
 export const MAX_MESSAGE_RUNES = 4096
 export const USERNAME_BYTES = 32
 
@@ -21,11 +22,18 @@ export type Message = {
 
 type WireMessage = Omit<Message, 'timestampMs' | 'seq'> & { timestampMs: string; seq: string }
 type WireFrame = {
+  event?: RealtimeEvent
   message?: WireMessage
   syncResp?: { convId: string; messages: WireMessage[]; hasMore: boolean }
 }
 
+export type RealtimeEvent = {
+  type: number; convId: string; uid: string; active: boolean
+  presence?: { users: { uid: string; online: boolean }[] }
+}
+
 export type Frame =
+  | { kind: 'event'; event: RealtimeEvent }
   | { kind: 'message'; message: Message }
   | { kind: 'sync'; convId: string; messages: Message[]; hasMore: boolean }
   | { kind: 'unknown' }
@@ -39,6 +47,12 @@ export function createCodec(schema: string) {
   const encode = (value: Record<string, unknown>) => frame.encode(frame.fromObject(value)).finish()
 
   return {
+    watch(convIds: string[]) {
+      return encode({ presenceSub: { convIds } })
+    },
+    typing(convId: string, active: boolean) {
+      return encode({ typingReq: { convId, active } })
+    },
     send(to: string, msgId: string, content: string, direct = true) {
       return encode({ message: { to, msgId, content, type: TEXT, direct } })
     },
@@ -47,6 +61,7 @@ export function createCodec(schema: string) {
     },
     decode(bytes: Uint8Array): Frame {
       const value = frame.toObject(frame.decode(bytes), { longs: String, defaults: true }) as WireFrame
+      if (value.event) return { kind: 'event', event: value.event }
       if (value.message) return { kind: 'message', message: readMessage(value.message) }
       if (value.syncResp) {
         const { convId, messages, hasMore } = value.syncResp

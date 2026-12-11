@@ -9,12 +9,13 @@ import (
 // hub 维护本地路由 uid → 连接集合（多端同步：推送扇出到该用户所有设备）。
 // [PRODUCTION NOTE] 单把 RWMutex，临界区只做快照；M4 压测若显现锁竞争再按 uid 哈希分片。
 type hub struct {
-	mu    sync.RWMutex
-	conns map[string]map[string]*conn // uid → connID → conn
+	mu       sync.RWMutex
+	conns    map[string]map[string]*conn   // uid → connID → conn
+	watchers map[string]map[*conn]struct{} // 被关注 uid → 已授权连接
 }
 
 func newHub() *hub {
-	return &hub{conns: make(map[string]map[string]*conn)}
+	return &hub{conns: make(map[string]map[string]*conn), watchers: make(map[string]map[*conn]struct{})}
 }
 
 func (h *hub) register(c *conn) {
@@ -31,6 +32,8 @@ func (h *hub) remove(userID string, c *conn) {
 	defer h.mu.Unlock()
 	// 只删自己：同 uid 其他设备不受影响
 	if set := h.conns[userID]; set != nil && set[c.id] == c {
+		h.replaceSnapshot(c, nil)
+		c.subscription = nil
 		delete(set, c.id)
 		if len(set) == 0 {
 			delete(h.conns, userID)
@@ -63,6 +66,7 @@ func (h *hub) closeAll() {
 	h.mu.Lock()
 	conns := h.conns
 	h.conns = make(map[string]map[string]*conn)
+	h.watchers = make(map[string]map[*conn]struct{})
 	h.mu.Unlock()
 
 	for _, set := range conns {
