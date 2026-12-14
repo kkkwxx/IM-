@@ -8,7 +8,7 @@
 
 探查环境为 Windows，系统可见 16 个逻辑处理器、约 13.75 GiB 内存。MySQL 和 Redis 在同机 Docker 中运行，容器各自报告的内存上限约 6.65 GiB，记录 Docker 的实际总资源配置时请单独核对。正式基准应记录压测机是否与服务同机、TLS 配置和数据规模。
 
-已在 `im_web_preview` 运行仓库的热点群对照。每种拓扑每轮 8 个并发发送者、96 条消息，共两轮。测试直接调用 Logic，使用真实 MySQL 和 Redis，推送终点是 Redis 订阅。压测端和 Gateway 的 WebSocket 不在该样本中。 [用例](../../../../internal/logic/group_load_test.go) · [运行方式](../../../../README.md#验证现有功能)
+已在 `im_web_preview` 运行仓库的热点群对照。每种拓扑每轮 8 个并发发送者、96 条消息，共两轮。测试直接调用 Logic，使用真实 MySQL 和 Redis，推送终点是 Redis 订阅。压测端和 Gateway 的 WebSocket 不在该样本中。 [用例](../../../../internal/logic/group_load_test.go) · [运行方式](../../../01-架构图/运行与验证.md#验证现有功能)
 
 | 拓扑 | Logic 完成吞吐 | 落库 P95 | 落库后至 Logic 返回 P95 | 最后落库至水位追平 |
 | --- | ---: | ---: | ---: | ---: |
