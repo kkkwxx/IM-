@@ -1,0 +1,124 @@
+--- a/internal/route/route.go
++++ b/internal/route/route.go
+@@ -4,0 +5 @@
++	"fmt"
+@@ -126,2 +127,29 @@
+-// LookupMany 分批发送单键脚本，保留每个 UID 的过期清理和去重语义。
+-// 出错时仍返回成功的路由，允许其他在线成员继续收到推送。
++// Redis 单实例。每个脚本处理至多 128 个键，共用一次服务器时钟。
++// pcall 把坏键隔离在对应位置，离线用户也保留一个空数组，避免投错人。
++var lookupBatch = redis.NewScript(`
++local clock = redis.call('TIME')
++local cutoff = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000) - tonumber(ARGV[1])
++local result = {}
++for i, key in ipairs(KEYS) do
++  local entries = redis.pcall('HGETALL', key)
++  if entries.err then
++    result[i] = entries
++  else
++    local gateways = {}
++    local seen = {}
++    for j = 1, #entries, 2 do
++      local gw, timestamp = string.match(entries[j+1], '^(.+)|(%d+)$')
++      if not timestamp or tonumber(timestamp) <= cutoff then
++        redis.call('HDEL', key, entries[j])
++      elseif not seen[gw] then
++        seen[gw] = true
++        table.insert(gateways, gw)
++      end
++    end
++    result[i] = gateways
++  end
++end
++return result
++`)
++
++// LookupMany 每个 pipeline 最多 4 个脚本，失败时保留其他用户的结果。
+@@ -132 +160 @@
+-	for batch := range slices.Chunk(uids, batchSize) {
++	for batch := range slices.Chunk(uids, 4*batchSize) {
+@@ -135,0 +164,4 @@
++		keys := make([]string, len(batch))
++		for i, uid := range batch {
++			keys[i] = key(uid)
++		}
+@@ -137,5 +169,5 @@
+-		cmds := make([]*redis.Cmd, len(batch))
+-		for i, uid := range batch {
+-			cmds[i] = routesScript.EvalSha(ctx, pipe, []string{key(uid)}, t.ttl.Milliseconds())
+-		}
+-		// Exec 只返回首个错误，逐条检查结果。脚本缓存失效时只补发 NOSCRIPT。
++		var cmds []*redis.Cmd
++		for chunk := range slices.Chunk(keys, batchSize) {
++			cmds = append(cmds, lookupBatch.EvalSha(ctx, pipe, chunk, t.ttl.Milliseconds()))
++		}
++		// Exec 仅报告首错，按命令检查并只重试缺脚本的批次。
+@@ -145 +177 @@
+-				cmds[i] = routesScript.Eval(ctx, pipe, []string{key(batch[i])}, t.ttl.Milliseconds())
++				cmds[i] = lookupBatch.Eval(ctx, pipe, keys[i*batchSize:min((i+1)*batchSize, len(keys))], t.ttl.Milliseconds())
+@@ -152,10 +184,3 @@
+-			gws, err := cmd.StringSlice()
+-			if err != nil {
+-				if firstErr == nil {
+-					firstErr = err
+-				}
+-				continue
+-			}
+-			if len(gws) > 0 {
+-				sort.Strings(gws)
+-				out[batch[i]] = gws
++			chunk := batch[i*batchSize : min((i+1)*batchSize, len(batch))]
++			if err := decodeRoutes(cmd, chunk, out); err != nil && firstErr == nil {
++				firstErr = err
+@@ -166,0 +192,37 @@
++
++func decodeRoutes(cmd *redis.Cmd, uids []string, out map[string][]string) error {
++	rows, err := cmd.Slice()
++	if err != nil {
++		return err
++	}
++	if len(rows) != len(uids) {
++		return fmt.Errorf("route rows: got %d, want %d", len(rows), len(uids))
++	}
++	var firstErr error
++	for i, row := range rows {
++		if failure, ok := row.(error); ok {
++			if firstErr == nil {
++				firstErr = failure
++			}
++			continue
++		}
++		values, ok := row.([]any)
++		if !ok {
++			return fmt.Errorf("unexpected route row %T", row)
++		}
++		if len(values) == 0 {
++			continue
++		}
++		gws := make([]string, len(values))
++		for j, value := range values {
++			gw, ok := value.(string)
++			if !ok {
++				return fmt.Errorf("unexpected gateway %T", value)
++			}
++			gws[j] = gw
++		}
++		sort.Strings(gws)
++		out[uids[i]] = gws
++	}
++	return firstErr
++}
+--- a/internal/route/route_test.go
++++ b/internal/route/route_test.go
+@@ -17,2 +17,2 @@
+-	sizes     []int
+-	missFirst bool
++	sizes, keys []int
++	missFirst   bool
+@@ -30,0 +31,3 @@
++			for _, cmd := range cmds {
++				b.keys = append(b.keys, cmd.Args()[2].(int))
++			}
+@@ -82 +85 @@
+-	if !slices.Equal(hook.sizes, []int{128, 128, 1}) {
++	if !slices.Equal(hook.sizes, []int{3}) || !slices.Equal(hook.keys, []int{128, 128, 1}) {

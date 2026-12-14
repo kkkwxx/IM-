@@ -1,0 +1,191 @@
+--- /dev/null
++++ b/cmd/imload/online_test.go
+@@ -0,0 +1,46 @@
++package main
++
++import (
++	"im/api/imv1"
++	"testing"
++	"time"
++)
++
++func TestOnlineHistogramAndMask(t *testing.T) {
++	start := time.Now()
++	tr := newTrial(time.Second)
++	tr.samples["m"] = &sample{sender: 500, id: "m", from: "s", last: 500, measured: true, sent: true, due: start, started: start, online: make([]uint64, 8)}
++	msg := &imv1.Envelope{MsgId: "m", From: "s", Type: imv1.MsgType_MSG_TYPE_TEXT, Seq: 7}
++	for i := 0; i < 500; i++ {
++		delay := time.Duration(i)*time.Millisecond + 999*time.Nanosecond
++		tr.observe(i, msg, start.Add(delay))
++		tr.observe(i, msg, start.Add(delay+time.Millisecond))
++	}
++	r := summarize(tr, scenario{}, start, 30*time.Second)
++	if r.Push.N != 500 || r.Push.P50MS != 249 || r.Push.P95MS != 474 || r.Push.P99MS != 494 || r.Windows[0].Under100MS != 100 || r.Push.Histogram[99] != 1 || r.LastPush.N != 1 {
++		t.Fatalf("unexpected distribution %+v", r.Push)
++	}
++	msg.Seq++
++	tr.observe(499, msg, start.Add(time.Second))
++	if tr.anomalies != 1 {
++		t.Fatal("inconsistent duplicate went unnoticed")
++	}
++}
++
++func TestWarmupAndEarlyDelivery(t *testing.T) {
++	start := time.Now()
++	tr := newTrial(time.Second)
++	sampleFor := func(id string, measured bool) *sample {
++		s := &sample{sender: 1, id: id, from: "s", last: 1, measured: measured, due: start, started: start, online: make([]uint64, 1)}
++		tr.samples[id] = s
++		tr.observe(0, &imv1.Envelope{MsgId: id, From: "s", Type: imv1.MsgType_MSG_TYPE_TEXT, Seq: 7}, start.Add(time.Millisecond))
++		return s
++	}
++	tr.markSent(sampleFor("warm", false))
++	sampleFor("failed", true)
++	tr.markSent(sampleFor("ok", true))
++	r := summarize(tr, scenario{}, start, 30*time.Second)
++	if r.Push.N != 1 || r.Sent != 1 || r.ReachedDevices != 1 {
++		t.Fatalf("warmup or failed send counted: %v", r.Push)
++	}
++}
+--- a/cmd/imload/result.go
++++ b/cmd/imload/result.go
+@@ -36,0 +37,25 @@
++	return d
++}
++
++// Keep the original nearest-rank rule. Floor to microseconds before counting,
++// so the millisecond histogram and the strict 100 ms cutoff stay exact.
++func pushDistribution(counts map[int64]int) distribution {
++	d := distribution{Histogram: make(map[int]int)}
++	keys := make([]int64, 0, len(counts))
++	for us, n := range counts {
++		d.N += n
++		d.Histogram[int(us/1000)] += n
++		keys = append(keys, us)
++	}
++	slices.Sort(keys)
++	pick := func(p int) float64 {
++		rank := (p*d.N + 99) / 100
++		for _, us := range keys {
++			rank -= counts[us]
++			if rank <= 0 {
++				return float64(us) / 1000
++			}
++		}
++		return 0
++	}
++	d.P50MS, d.P95MS, d.P99MS = pick(50), pick(95), pick(99)
+@@ -74,7 +98,0 @@
+-	n := 0
+-	for _, m := range tr.samples {
+-		if m.measured && m.sent {
+-			n += m.reached
+-		}
+-	}
+-	push := make([]time.Duration, 0, n)
+@@ -105,13 +123,3 @@
+-		latest := time.Duration(0)
+-		for _, got := range m.online {
+-			if got.seq == 0 {
+-				continue
+-			}
+-			w.Reached++
+-			if got.ns < 100*time.Millisecond {
+-				w.Under100MS++
+-			}
+-			push = append(push, got.ns)
+-			latest = max(latest, got.ns)
+-			r.ReachedDevices++
+-		}
++		w.Reached += m.reached
++		w.Under100MS += m.timely
++		r.ReachedDevices += m.reached
+@@ -119 +127 @@
+-			tail = append(tail, latest)
++			tail = append(tail, m.lastDelay)
+@@ -127 +135 @@
+-	r.Confirm, r.Push, r.LastPush, r.Schedule = provideDistribution(confirm), provideDistribution(push), provideDistribution(tail), provideDistribution(schedule)
++	r.Confirm, r.Push, r.LastPush, r.Schedule = provideDistribution(confirm), pushDistribution(tr.pushUS), provideDistribution(tail), provideDistribution(schedule)
+@@ -325,4 +333,2 @@
+-		for _, delivery := range m.online {
+-			if delivery.seq != 0 && delivery.seq != row.Seq {
+-				result.OnlineSequenceMismatch++
+-			}
++		if m.onlineSeq != 0 && m.onlineSeq != row.Seq {
++			result.OnlineSequenceMismatch += m.reached
+--- a/cmd/imload/result_test.go
++++ b/cmd/imload/result_test.go
+@@ -62 +62 @@
+-		due: start, started: start, measured: true, sent: true, online: make([]delivery, 2)}
++		due: start, started: start, measured: true, sent: true, online: make([]uint64, 1)}
+--- a/cmd/imload/trial.go
++++ b/cmd/imload/trial.go
+@@ -51 +51,5 @@
+-	online                   []delivery // indexed relative to first; seq=0 means not observed
++	online                   []uint64 // first-copy bitmap relative to first, one bit per device
++	onlineSeq                uint64
++	lastDelay                time.Duration
++	timely                   int
++	early                    []int64 // reads racing the write completion
+@@ -58,0 +63 @@
++	pushUS    map[int64]int
+@@ -74 +79 @@
+-	return &trial{samples: make(map[string]*sample), charge: make(chan struct{}, 256), drain: drain}
++	return &trial{pushUS: make(map[int64]int), samples: make(map[string]*sample), charge: make(chan struct{}, 256), drain: drain}
+@@ -121,4 +126,33 @@
+-	if slot := index - s.first; s.online[slot].seq == 0 {
+-		s.online[slot] = result
+-		s.reached++
+-	}
++	if s.onlineSeq != 0 && s.onlineSeq != result.seq {
++		t.anomalies++
++		return
++	}
++	slot := index - s.first
++	bit := uint64(1) << (slot % 64)
++	if s.online[slot/64]&bit != 0 {
++		return
++	}
++	s.online[slot/64] |= bit
++	s.onlineSeq = result.seq
++	s.reached++
++	s.lastDelay = max(s.lastDelay, result.ns)
++	if result.ns < 100*time.Millisecond {
++		s.timely++
++	}
++	if s.measured {
++		us := result.ns.Microseconds()
++		if s.sent {
++			t.pushUS[us]++
++		} else {
++			s.early = append(s.early, us)
++		}
++	}
++}
++
++// Called under t.mu only after a successful WebSocket write.
++func (t *trial) markSent(s *sample) {
++	s.sent = true
++	for _, us := range s.early {
++		t.pushUS[us]++
++	}
++	s.early = nil
+@@ -166 +200 @@
+-		s.sent = true
++		t.markSent(s)
+@@ -221 +255 @@
+-		m.online = make([]delivery, s.members)
++		m.online = make([]uint64, (s.members+63)/64)
+@@ -232 +266 @@
+-	m.online = make([]delivery, 1)
++	m.online = make([]uint64, 1)
+--- a/scripts/fanout-report.ps1
++++ b/scripts/fanout-report.ps1
+@@ -28,0 +29,2 @@
++      Rejected = $r.Rejected
++      DriverHeapMiB = [math]::Round($r.DriverHeapBytes / 1MB, 1)
+@@ -51 +53 @@
+-      UnderTarget = ($r.Push.n -gt 0 -and $r.Sent -ge 0.99 * $r.Planned -and
++      UnderTarget = ($r.Push.n -gt 0 -and $r.Push.n -eq $r.ReachedDevices -and $r.ExpectedDevices -eq 499 * $r.Sent -and $r.Sent -ge 0.99 * $r.Planned -and
+@@ -54,0 +57 @@
++        $r.Integrity.SyncMissing -eq 0 -and $r.Integrity.ConfirmWithoutRow -eq 0 -and $r.Integrity.CommitWithoutConfirm -eq 0 -and

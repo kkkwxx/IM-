@@ -1,0 +1,128 @@
+--- a/internal/group/service.go
++++ b/internal/group/service.go
+@@ -22,0 +23 @@
++	GroupSendState(ctx context.Context, groupID, uid string) (int8, bool, error)
+@@ -140 +141 @@
+-	g, err := s.store.GetGroup(ctx, groupID)
++	status, ok, err := s.store.GroupSendState(ctx, groupID, uid)
+@@ -144,4 +145 @@
+-	if g == nil {
+-		return store.ErrGroupNotFound
+-	}
+-	if g.Status == store.GroupDissolved {
++	if status == store.GroupDissolved {
+@@ -149,4 +146,0 @@
+-	}
+-	ok, err := s.store.IsGroupMember(ctx, groupID, uid)
+-	if err != nil {
+-		return err
+--- a/internal/group/service_test.go
++++ b/internal/group/service_test.go
+@@ -407,0 +408,10 @@
++
++func (f *fakeGroupStore) GroupSendState(_ context.Context, id, uid string) (int8, bool, error) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	g := f.groups[id]
++	if g == nil {
++		return 0, false, store.ErrGroupNotFound
++	}
++	return g.Status, f.members[id][uid], nil
++}
+--- a/internal/store/groups.go
++++ b/internal/store/groups.go
+@@ -156,0 +157,14 @@
++func (s *Store) GroupSendState(ctx context.Context, groupID, uid string) (int8, bool, error) {
++	groupID = strings.ToLower(groupID)
++	var status int8
++	var member bool
++	err := s.db.QueryRowContext(ctx,
++		"SELECT g.status, gm.uid IS NOT NULL FROM `groups` g "+
++			"LEFT JOIN group_members gm ON gm.group_id=g.id AND gm.uid=? "+
++			"WHERE g.id=? AND CAST(g.id AS BINARY)=CAST(? AS BINARY)", uid, groupID, groupID).Scan(&status, &member)
++	if errors.Is(err, sql.ErrNoRows) {
++		return 0, false, ErrGroupNotFound
++	}
++	return status, member, err
++}
++
+--- a/internal/store/groups_test.go
++++ b/internal/store/groups_test.go
+@@ -592,0 +593,29 @@
++
++func TestGroupSendState(t *testing.T) {
++	e := newGroupEnv(t)
++	owner, peer, gid := e.user("a"), e.user("b"), e.groupID()
++	ctx := t.Context()
++	if _, _, err := e.s.GroupSendState(ctx, gid, owner); err != ErrGroupNotFound {
++		t.Fatal("missing", err)
++	}
++	if err := e.s.CreateGroup(ctx, gid, "name", owner, []string{peer}); err != nil {
++		t.Fatal(err)
++	}
++	check := func(uid string, wantStatus int8, want bool) {
++		t.Helper()
++		status, member, err := e.s.GroupSendState(ctx, strings.ToUpper(gid), uid)
++		if err != nil || member != want || status != wantStatus {
++			t.Fatalf("got status=%d member=%t err=%v", status, member, err)
++		}
++	}
++	check(peer, GroupActive, true)
++	if err := e.s.RemoveGroupMember(ctx, gid, owner, peer); err != nil {
++		t.Fatal(err)
++	}
++	check(peer, GroupActive, false)
++	if err := e.s.DisbandGroup(ctx, gid, owner); err != nil {
++		t.Fatal(err)
++	}
++	check(peer, GroupDissolved, false)
++	check(owner, GroupDissolved, true)
++}
+--- a/internal/store/messages.go
++++ b/internal/store/messages.go
+@@ -37,12 +37,7 @@
+-	// 迁移前的序号没有单独的槽位。这里用普通读检查历史上限，发送请求不会锁水位行。
+-	var legacySeq int64
+-	if err := tx.GetContext(ctx, &legacySeq,
+-		`SELECT COALESCE((SELECT legacy_seq FROM message_sync_watermarks WHERE conv_id = ?), 0)`, m.ConvID); err != nil {
+-		return err
+-	}
+-	if m.Seq <= legacySeq {
+-		return ErrSeqAborted
+-	}
+-
+-	if _, err := tx.ExecContext(ctx,
+-		`INSERT INTO message_seq_slots (conv_id, seq, aborted) VALUES (?, ?, FALSE)`, m.ConvID, m.Seq); err != nil {
++	// READ COMMITTED 下在写号位的同一条语句中检查迁移上限，避免单独查询。
++	slot, err := tx.ExecContext(ctx,
++		`INSERT INTO message_seq_slots (conv_id,seq,aborted)
++   SELECT ?,?,FALSE FROM DUAL
++   WHERE ? > COALESCE((SELECT legacy_seq FROM message_sync_watermarks WHERE conv_id=?),0)`,
++		m.ConvID, m.Seq, m.Seq, m.ConvID)
++	if err != nil {
+@@ -61,0 +57,5 @@
++	}
++	if n, err := slot.RowsAffected(); err != nil {
++		return err
++	} else if n == 0 {
++		return ErrSeqAborted
+--- a/internal/store/store_test.go
++++ b/internal/store/store_test.go
+@@ -198,0 +199,17 @@
++
++func TestLegacyBoundaryBlocksSlot(t *testing.T) {
++	s, conv := testStore(t)
++	if _, err := s.db.Exec("INSERT INTO message_sync_watermarks(conv_id,settled_seq,legacy_seq) VALUES(?,7,7)", conv); err != nil {
++		t.Fatal(err)
++	}
++	if err := s.InsertMessage(t.Context(), msg(conv, 7, "old")); err != ErrSeqAborted {
++		t.Fatal("legacy got", err)
++	}
++	if err := s.InsertMessage(t.Context(), msg(conv, 8, "new")); err != nil {
++		t.Fatal(err)
++	}
++	var count int
++	if err := s.db.Get(&count, "SELECT COUNT(*) FROM message_seq_slots WHERE conv_id=?", conv); err != nil || count != 1 {
++		t.Fatal(count, err)
++	}
++}

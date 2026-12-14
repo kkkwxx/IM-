@@ -2,13 +2,19 @@
 
 Go 实现的即时消息后端，配有终端和网页客户端。当前工作区已有单聊、登录与续期、离线同步、双 Gateway 多端推送和 M4 群聊代码。建议先跑通一条单聊消息，再沿同一条链路看群聊在哪里增加权限检查和成员扇出。
 
+**项目阅读**　[01 架构图与消息流程](docs/01-架构图/README.md) · [02 优化过程与实验记录](docs/02-优化过程/README.md) · [03 面试应对](docs/03-面试应对/README.md)
+
+**双 Gateway、500 人在线群，每秒 150 条群消息通过三轮 5 分钟和一次 30 分钟验证。** 8 个发送者轮发，Windows 同机回环、无 TLS、192 字节短文本。长测实发 269,876 条，在线推送 P99 为 88.5 ms，5 秒内覆盖率 100%，134,668,124 次目标设备投递全部与数据库和 SYNC 匹配。[长测原始记录](docs/02-优化过程/归档/benchmarks/evolution/20261213-134510-9d0c30/results.jsonl)
+
+在 60 个半分钟窗口中，150 条/s 有 15 个窗口的 100 ms 及时率低于 99%，120 条/s 有 5 个。升到 180 条/s 后，5 分钟在线 P99 达 240.1 ms，超过 100 ms 目标。单连接 50 条/s 通过三轮 5 分钟验证。[容量边界和实验条件](docs/02-优化过程/README.md#最终版容量验收)
+
 ## 网页客户端
 
 **M4.4 用户资料、找人与通讯录**　已有库执行尚未应用的 [migrate_profiles.sql](scripts/migrate_profiles.sql) 和 [migrate_contacts.sql](scripts/migrate_contacts.sql)，再依次更新 Logic、Gateway 和网页。新库使用 [schema.sql](scripts/schema.sql)。两份迁移都可重复执行，旧账号继续用原用户名登录。未设置昵称或头像时，网页显示用户名或首字头像。
 
 - 点击侧栏自己的头像可编辑昵称、上传或移除头像。昵称最多 32 个字符。头像支持 PNG 和 JPEG，文件最大 2 MiB，最长边 4096 像素，总像素最多 4,194,304。Logic 将图片重新编码为最大 512 × 512 像素的 PNG 并存入 MySQL。拿到头像链接的人可以直接查看。替换或移除后，已缓存的旧图最多保留一小时。
 - 「发起私聊」「创建群聊」和「邀请成员」支持按用户名或昵称前缀搜索，每页最多 20 个账号。选中用户后继续用该账号的 UID 发消息或邀请成员，同名昵称和资料更新不会改变原有会话。
-- 打开侧栏的通讯录可以查找用户、申请好友、接受或拒绝收到的申请，并从好友列表发起私聊或移除关系。好友双方共用一条关系记录，带版本的状态更新拒绝重复和过期操作。在线通知只提示刷新，离线申请在下次登录时从 MySQL 读回。现有私聊及其历史继续按原 UID 访问。 [状态与接口](docs/SPEC.md#92-基础通讯录m44)
+- 打开侧栏的通讯录可以查找用户、申请好友、接受或拒绝收到的申请，并从好友列表发起私聊或移除关系。好友双方共用一条关系记录，带版本的状态更新拒绝重复和过期操作。在线通知只提示刷新，离线申请在下次登录时从 MySQL 读回。现有私聊及其历史继续按原 UID 访问。 [状态与接口](docs/02-优化过程/归档/参考/SPEC.md#92-基础通讯录m44)
 
 **M4.3 实时事件**　从 M4.2 升级时重新构建 Logic、Gateway 和网页即可，无需数据库迁移。先更新 Logic，再更新所有 Gateway，最后部署网页。跨实例推送要求各 Gateway 使用不同的 `gateway.addr`，并连接同一 Redis。
 
@@ -29,7 +35,7 @@ React Virtuoso 只渲染可视区域附近的消息。浏览旧消息时点击�
 
 页面可见、聊天滚动到底部且历史同步到对应位置时，网页通过 `PATCH /inbox` 上报阅读进度。请求体包含 `conv_id`，可分别更新十进制字符串 `read_seq`、布尔值 `pinned` 和 `muted`。阅读位置单调递增，只对本人同步。打开右上角会话详情可设置置顶和消息免打扰。免打扰保留灰色未读数，不计入标签页标题提醒。
 
-用浏览器打开本地的 [交互式流程图](docs/im-flow.html)，可从登录、发消息一路跟到缺号结算和同步。每章末尾都列出了对应的源码入口。
+用浏览器打开本地的 [交互式流程图](docs/01-架构图/图解/im-flow.html)，可从登录、发消息一路跟到缺号结算和同步。每章末尾都列出了对应的源码入口。
 
 网页支持注册、登录、私聊、群聊、群管理、实时收发、断线同步和本地消息恢复。先按下方步骤启动 MySQL、Redis、Logic 和 Gateway，再用 Node.js 22.18+ 启动前端。
 
@@ -64,7 +70,7 @@ go build -o ./bin/gateway.exe ./cmd/gateway
 go build -o ./bin/imcli.exe ./cmd/imcli
 ```
 
-MySQL 仅在初始化空数据卷时自动导入 `schema.sql`。升级已有数据卷时，先停止所有旧版 Logic，等在途写入结束，再执行下面的命令。它会补建缺失表，并按已有消息的最大 `seq` 初始化各会话的已结算水位。导入后启动新版 Logic。 [数据库定义](scripts/schema.sql) · [初始化常见问题](docs/PITFALLS.md#e2-schema-改了但库里没有新表)
+MySQL 仅在初始化空数据卷时自动导入 `schema.sql`。升级已有数据卷时，先停止所有旧版 Logic，等在途写入结束，再执行下面的命令。它会补建缺失表，并按已有消息的最大 `seq` 初始化各会话的已结算水位。导入后启动新版 Logic。 [数据库定义](scripts/schema.sql) · [初始化常见问题](docs/02-优化过程/归档/参考/PITFALLS.md#e2-schema-改了但库里没有新表)
 
 ```powershell
 docker compose exec -T mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot --database=$MYSQL_DATABASE < /docker-entrypoint-initdb.d/schema.sql'
@@ -100,7 +106,7 @@ foreach ($user in 'learnalice', 'learnbob') {
 
 ## 验证现有功能
 
-`go test ./...` 会在缺少对应环境变量时跳过 MySQL 或 Redis 集成测试。启动本地依赖并准备好表后，在单独的 PowerShell 窗口使用本地配置显式启用集成测试。Windows 的 `go test -race -count=2 ./...` 还需要 `CGO_ENABLED=1` 和可用的 C 编译器。 [项目验收标准](docs/SPEC.md#11-验证标准每个里程碑必须全过)
+`go test ./...` 会在缺少对应环境变量时跳过 MySQL 或 Redis 集成测试。启动本地依赖并准备好表后，在单独的 PowerShell 窗口使用本地配置显式启用集成测试。Windows 的 `go test -race -count=2 ./...` 还需要 `CGO_ENABLED=1` 和可用的 C 编译器。 [项目验收标准](docs/02-优化过程/归档/参考/SPEC.md#11-验证标准每个里程碑必须全过)
 
 ```powershell
 go test ./...
@@ -120,7 +126,16 @@ go test -v -count=3 ./internal/logic -run '^TestGroupLoadDistribution$'
 Remove-Item Env:IM_TEST_GROUP_LOAD
 ```
 
-端到端脚本从 Windows Git Bash 运行，使用预先构建的 `bin/*.exe`、本地 Compose 依赖和开发配置。先让 MySQL、Redis 就绪，停止手动启动的 Logic 和 Gateway，确保 `8081`、`8082`、`8083`、`9002` 空闲，再逐个运行脚本。
+双 Gateway 实验可在 Windows PowerShell 中独立运行。脚本会构建所需程序并创建临时 MySQL、Redis 容器。实验步骤和历次结果见[优化过程记录](docs/02-优化过程/README.md)。
+
+```powershell
+./scripts/recovery.ps1 -Count 3
+./scripts/baseline.ps1 -Plan group -Groups 500 -PeakRepeats 3
+```
+
+[早期容量实验](docs/02-优化过程/归档/阶段报告/group-capacity.md)与[最新验收](docs/02-优化过程/README.md#最终版容量验收)均固定两台 Gateway 各 250 条连接。8 个发送者通过 30 分钟实测的计划速率从 80 提高到 150 条/s。可通过 `-GroupRates '120,150'` 设置全群速率阶梯，`-GroupSenders 8` 设置轮发人数。
+
+以下端到端脚本从 Windows Git Bash 运行，使用预先构建的 `bin/*.exe`、本地 Compose 依赖和开发配置。先让 MySQL、Redis 就绪，停止手动启动的 Logic 和 Gateway，确保 `8081`、`8082`、`8083`、`9002` 空闲，再逐个运行脚本。
 
 | Git Bash 命令 | 主要检查 |
 | --- | --- |
@@ -139,7 +154,7 @@ Remove-Item Env:IM_TEST_GROUP_LOAD
 带着三个问题对照实现和测试。
 
 - 发号成功但写库失败，或者较大的 `seq` 先提交时，客户端何时可以推进水位？ [发号器](internal/seq/allocator.go) · [缓存测试](cmd/imcli/cache_test.go)
-- `SendMessageResponse.Delivered` 和 Gateway 回显各由哪一段代码决定？接收设备离线或推送失败时，接收端下一步怎么拿到消息？ [协议](api/proto/im/v1/im.proto) · [发送流程图](docs/flow-single-chat.svg)
-- 群成员被踢、退群或群解散时，发送、同步历史和已在途推送各在什么时点检查权限？ [群服务](internal/group/service.go) · [群聊流程图](docs/flow-group-chat.svg) · [权限边界](docs/SPEC.md#54-群发送权限与在途边界m4-已实现)
+- `SendMessageResponse.Delivered` 和 Gateway 回显各由哪一段代码决定？接收设备离线或推送失败时，接收端下一步怎么拿到消息？ [协议](api/proto/im/v1/im.proto) · [发送流程图](docs/01-架构图/图解/flow-single-chat.svg)
+- 群成员被踢、退群或群解散时，发送、同步历史和已在途推送各在什么时点检查权限？ [群服务](internal/group/service.go) · [群聊流程图](docs/01-架构图/图解/flow-group-chat.svg) · [权限边界](docs/02-优化过程/归档/参考/SPEC.md#54-群发送权限与在途边界m4-已实现)
 
-整体结构和后续里程碑可对照 [架构图](docs/architecture.svg) 和 [项目规格](docs/SPEC.md)。
+系统结构与历史设计可对照 [架构图](docs/01-架构图/README.md) 和 [项目规格](docs/02-优化过程/归档/参考/SPEC.md)。

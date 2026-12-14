@@ -1,0 +1,6 @@
+--- a/internal/logic/service.go
++++ b/internal/logic/service.go
+@@ -70 +70,2 @@
+-const maxGroupInFlight = 12
++// 默认数据库池为 50 个连接，群发送即使都在查库也只占不到一半。
++const maxGroupInFlight = 24

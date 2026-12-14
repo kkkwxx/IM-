@@ -1,0 +1,38 @@
+--- a/configs/config.gw2.json
++++ b/configs/config.gw2.json
+@@ -11 +11 @@
+-    "mysql_dsn": "root:imdev123@tcp(127.0.0.1:3306)/im?parseTime=true&charset=utf8mb4",
++    "mysql_dsn": "root:imdev123@tcp(127.0.0.1:3306)/im?parseTime=true&interpolateParams=true&charset=utf8mb4",
+--- a/configs/config.json
++++ b/configs/config.json
+@@ -11 +11 @@
+-    "mysql_dsn": "root:imdev123@tcp(127.0.0.1:3306)/im?parseTime=true&charset=utf8mb4",
++    "mysql_dsn": "root:imdev123@tcp(127.0.0.1:3306)/im?parseTime=true&interpolateParams=true&charset=utf8mb4",
+--- a/internal/store/store_test.go
++++ b/internal/store/store_test.go
+@@ -183,0 +184,15 @@
++
++func TestMessageSpecialCharacters(t *testing.T) {
++	s, conv := testStore(t)
++	m := msg(conv, 1, "问?\\'😺")
++	m.Content = "正文\x00\r\n😺?\\'\""
++	m.Hop = ^uint32(0)
++	m.CreatedAt = m.CreatedAt.UTC().Truncate(time.Millisecond)
++	if err := s.InsertMessage(t.Context(), m); err != nil {
++		t.Fatal(err)
++	}
++	got, err := s.GetByMsgID(t.Context(), conv, m.MsgID)
++	if err != nil || got == nil || got.MsgID != m.MsgID || got.Content != m.Content || got.Hop != m.Hop || !got.CreatedAt.Equal(m.CreatedAt) {
++		t.Fatalf("message did not round-trip: %+v, %v", got, err)
++	}
++}
+--- a/scripts/baseline.ps1
++++ b/scripts/baseline.ps1
+@@ -111 +111 @@
+-        logic = @{ grpc_addr = $listen[0]; http_addr = $listen[1]; redis_addr = $redisAddr; mysql_dsn = "baseline:$($env:MYSQL_PASSWORD)@tcp($mysqlAddr)/im_baseline?parseTime=true" }
++        logic = @{ grpc_addr = $listen[0]; http_addr = $listen[1]; redis_addr = $redisAddr; mysql_dsn = "baseline:$($env:MYSQL_PASSWORD)@tcp($mysqlAddr)/im_baseline?parseTime=true&interpolateParams=true" }
+--- a/scripts/recovery.ps1
++++ b/scripts/recovery.ps1
+@@ -51 +51 @@
+-    $env:IM_RECOVERY_MYSQL_DSN = "recovery:$($env:MYSQL_PASSWORD)@tcp($mysqlAddr)/im_recovery?parseTime=true"
++    $env:IM_RECOVERY_MYSQL_DSN = "recovery:$($env:MYSQL_PASSWORD)@tcp($mysqlAddr)/im_recovery?parseTime=true&interpolateParams=true"

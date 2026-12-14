@@ -1,0 +1,80 @@
+diff --git a/internal/logic/service.go b/internal/logic/service.go
+index 50a82ce..0543cd9 100644
+--- a/internal/logic/service.go
++++ b/internal/logic/service.go
+@@ -37,0 +38 @@ type routeLookup interface {
++	LookupMany(ctx context.Context, uids []string) (map[string][]string, error)
+@@ -170 +171 @@ func (s *Service) SendMessage(ctx context.Context, req *imv1.SendMessageRequest)
+-			delivered = s.fanout(pushCtx, committed, uids)
++			delivered = s.fanoutGroup(pushCtx, committed, uids)
+@@ -227 +228,20 @@ func (s *Service) checkPeerUID(ctx context.Context, requested string) error {
+-// fanout 包括发送者的多端副本。单聊只统计接收方的订阅，群聊统计任一成员。
++func (s *Service) fanoutGroup(ctx context.Context, env *imv1.Envelope, uids []string) bool {
++	routes, err := s.routes.LookupMany(ctx, uids)
++	if err != nil {
++		slog.Error("group route lookup failed", "conv", env.To, "err", err)
++	}
++	delivered := false
++	for _, uid := range uids {
++		for _, gw := range routes[uid] {
++			n, err := s.pub.Publish(ctx, gw, &imv1.PushRequest{UserId: uid, Envelope: env})
++			if err != nil {
++				slog.Error("publish failed", "gw", gw, "err", err)
++			} else if n > 0 {
++				delivered = true
++			}
++		}
++	}
++	return delivered
++}
++
++// fanout 包括发送者的多端副本，单聊只统计接收方的订阅。
+diff --git a/internal/route/route.go b/internal/route/route.go
+index bfb08e3..5199c33 100644
+--- a/internal/route/route.go
++++ b/internal/route/route.go
+@@ -4,0 +5 @@ import (
++	"slices"
+@@ -123,0 +125,42 @@ func (t *Table) Lookup(ctx context.Context, uid string) ([]string, error) {
++
++// LookupMany 分批发送单键脚本，保留每个 UID 的过期清理和去重语义。
++// 出错时仍返回成功的路由，允许其他在线成员继续收到推送。
++func (t *Table) LookupMany(ctx context.Context, uids []string) (map[string][]string, error) {
++	const batchSize = 128
++	out := make(map[string][]string, len(uids))
++	var firstErr error
++	for batch := range slices.Chunk(uids, batchSize) {
++		if err := ctx.Err(); err != nil {
++			return out, err
++		}
++		pipe := t.rdb.Pipeline()
++		cmds := make([]*redis.Cmd, len(batch))
++		for i, uid := range batch {
++			cmds[i] = routesScript.EvalSha(ctx, pipe, []string{key(uid)}, t.ttl.Milliseconds())
++		}
++		// Exec 只返回首个错误，逐条检查结果。脚本缓存失效时只补发 NOSCRIPT。
++		_, _ = pipe.Exec(ctx)
++		for i, cmd := range cmds {
++			if redis.HasErrorPrefix(cmd.Err(), "NOSCRIPT") {
++				cmds[i] = routesScript.Eval(ctx, pipe, []string{key(batch[i])}, t.ttl.Milliseconds())
++			}
++		}
++		if pipe.Len() > 0 {
++			_, _ = pipe.Exec(ctx)
++		}
++		for i, cmd := range cmds {
++			gws, err := cmd.StringSlice()
++			if err != nil {
++				if firstErr == nil {
++					firstErr = err
++				}
++				continue
++			}
++			if len(gws) > 0 {
++				sort.Strings(gws)
++				out[batch[i]] = gws
++			}
++		}
++	}
++	return out, firstErr
++}

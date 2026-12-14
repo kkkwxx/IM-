@@ -1,0 +1,21 @@
+{
+    "window":  "5m",
+    "dual_connections":  500,
+    "redis_image":  "sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2",
+    "direct":  "5,10,20,30,50",
+    "idle":  "500,1000,2000,5000",
+    "commit":  "94af5f1f4272a4b3a1e9e7a212a549eb95d7074f",
+    "warmup":  "60s",
+    "logic_sha256":  "24BE19DA0D45C65B4FC3DFD12E8FA39F263470534D4A4B8146359496CE7EFF00",
+    "mysql_image":  "sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b",
+    "peak_repeats":  3,
+    "tls":  false,
+    "groups":  "500",
+    "go":  "go version go1.26.4 windows/amd64",
+    "plan":  "group",
+    "same_host":  true,
+    "docker":  "29.5.3 16 7138574336",
+    "gateway_sha256":  "590A63D850639A3D527620F1CB516F831A11F0BC07318C51CFC2C4EA9B9F2C92",
+    "imload_sha256":  "608DFF69E7EB3DE48D2AF612877A6E6D29D8A6A2C38DBC4DE5936407FA44BA1F",
+    "host_logical_processors":  16
+}

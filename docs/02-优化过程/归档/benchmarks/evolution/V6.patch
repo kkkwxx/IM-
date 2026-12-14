@@ -1,0 +1,279 @@
+--- a/api/proto/im/v1/im.proto
++++ b/api/proto/im/v1/im.proto
+@@ -39,0 +40 @@
++  bool return_after_commit = 2; // 仅群聊，提交后即返回。推送在后台执行，此时 delivered 固定为 false
+--- a/cmd/logic/main.go
++++ b/cmd/logic/main.go
+@@ -68,0 +69 @@
++	defer events.WaitForPushes()
+--- a/cmd/logic/recovery_fixture_test.go
++++ b/cmd/logic/recovery_fixture_test.go
+@@ -49,0 +50,7 @@
++}
++
++type blockedGroupPush struct{ *group.Service }
++
++func (blockedGroupPush) MemberUIDs(ctx context.Context, _ string) ([]string, error) {
++	<-ctx.Done()
++	return nil, ctx.Err()
+@@ -85,0 +93,2 @@
++	case "blocked-group-push":
++		logic.Register(rpc, st, allocator, routes, publisher, blockedGroupPush{groups})
+--- a/cmd/logic/recovery_test.go
++++ b/cmd/logic/recovery_test.go
+@@ -5,0 +6 @@
++	"fmt"
+@@ -112,0 +114,3 @@
++	})
++	t.Run("group_overload_and_logic_kill", func(t *testing.T) {
++		newRecoveryLab(t, st, rdb).runGroupOverload()
+@@ -337,0 +342,57 @@
++
++func (l *recoveryLab) runGroupOverload() {
++	gid := strings.ToLower(l.run)
++	l.conv = "g:" + gid
++	mustRecover(l.t, l.st.CreateGroup(l.ctx, gid, "recovery", l.sender, []string{l.receiver}))
++	proc := l.startLogic("blocked-group-push")
++	send := l.connect(l.startGateway("a"), l.sender)
++	read := l.connect(l.startGateway("b"), l.receiver)
++	// 挂起所有群通知，直到占满 Logic 名额。客户端收到的只能是提交回执。
++	var want []recoveryMessage
++	var retry recoveryMessage
++	for seq := 1; seq <= 50; seq++ {
++		m := recoveryMessage{uint64(seq), fmt.Sprintf("load%02d", seq), l.sender, "held push"}
++		send.sendText(l.conv, m.id, m.content, false)
++		resp := send.next(m.id, func(f *imv1.Frame) bool {
++			msg := f.GetMessage()
++			return msg.GetMsgId() == m.id || msg.GetRequestMsgId() == m.id
++		})
++		if msg := resp.frame.GetMessage(); msg.GetType() == imv1.MsgType_MSG_TYPE_SYSTEM {
++			if !msg.Retryable || msg.RequestMsgId != m.id {
++				l.t.Fatal("non-retryable backpressure")
++			}
++			retry = m
++			break
++		}
++		assertRecoveryFrame(l.t, resp, m)
++		want = append(want, m)
++	}
++	if retry.id == "" || len(want) == 0 {
++		l.t.Fatal("group overload did not reach a bounded limit")
++	}
++	l.assertRows(want)
++	send.send(l.receiver, "direct", "unrelated")
++	assertRecoveryFrame(l.t, read.message("direct"), recoveryMessage{1, "direct", l.sender, "unrelated"})
++	delete(read.live, "direct")
++	start := time.Now()
++	mustRecover(l.t, proc.cmd.Process.Kill())
++	select {
++	case <-proc.done:
++	case <-time.After(recoveryWait):
++		l.t.Fatal("Logic did not exit")
++	}
++	l.startLogic("logic")
++	read.catchUp(l.conv, want)
++	duration := time.Since(start)
++	if len(read.live) != 0 {
++		l.t.Fatal("blocked group notification arrived live")
++	}
++	l.assertLedger(want)
++	send.sendText(l.conv, retry.id, retry.content, false)
++	assertRecoveryFrame(l.t, send.message(retry.id), retry)
++	assertRecoveryFrame(l.t, read.message(retry.id), retry)
++	want = append(want, retry)
++	read.catchUp(l.conv, want)
++	l.assertLedger(want)
++	l.t.Logf("acked before publish=%d retryable rejection=1 direct=ok Logic kill-to-SYNC=%s same-ID retry seq=%d missing=0 duplicates=0", len(want)-1, duration, retry.seq)
++}
+--- a/internal/gateway/conn.go
++++ b/internal/gateway/conn.go
+@@ -173 +173 @@
+-	req := &imv1.SendMessageRequest{Envelope: env}
++	req := &imv1.SendMessageRequest{Envelope: env, ReturnAfterCommit: true}
+--- /dev/null
++++ b/internal/logic/async_test.go
+@@ -0,0 +1,90 @@
++package logic
++
++import (
++	"context"
++	"sync"
++	"testing"
++	"time"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++
++	"im/api/imv1"
++)
++
++type blockedRoutes struct {
++	*fakeRoutes
++	unblock chan struct{}
++}
++
++func (r blockedRoutes) LookupMany(ctx context.Context, uids []string) (map[string][]string, error) {
++	select {
++	case <-r.unblock:
++		return r.fakeRoutes.LookupMany(ctx, uids)
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++}
++
++func TestGroupCommitReceiptAndAdmission(t *testing.T) {
++	st, alloc := newFakeStore(), newFakeAlloc()
++	rig := newTestRig(st, alloc)
++	rig.svc.groupSlots = make(chan struct{}, 1)
++	rig.groups.add("g1", "alice", "bob")
++	unblock := make(chan struct{})
++	resume := sync.OnceFunc(func() { close(unblock) })
++	defer resume()
++	rig.svc.routes = blockedRoutes{rig.routes, unblock}
++	request := &imv1.SendMessageRequest{Envelope: groupEnv("g1"), ReturnAfterCommit: true}
++	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
++	defer cancel()
++	resp, err := rig.svc.SendMessage(ctx, request)
++	if err != nil || ctx.Err() != nil || resp.GetSeq() != 1 || resp.GetDelivered() || st.byMsg["g:g1|m1"] == nil || len(rig.pub.snapshot()) != 0 {
++		t.Fatalf("expected durable receipt before publish: %v %v", resp, err)
++	}
++	cancel()
++	// 归还的回执可以被调用方修改，后台任务必须有自己的不可变消息。
++	resp.Envelope.Content = "changed"
++	next := groupEnv("g1")
++	next.MsgId = "m2"
++	if _, err := send(t, rig.svc, next); status.Code(err) != codes.Unavailable || alloc.counter["g:g1"] != 1 {
++		t.Fatal("overload consumed a sequence or was not retryable", err)
++	}
++	if _, err := send(t, rig.svc, textEnv("bob")); err != nil {
++		t.Fatal("direct traffic starved", err)
++	}
++	resume()
++	rig.svc.WaitForPushes()
++	calls := rig.pub.snapshot()
++	if len(calls) != 3 || calls[2].envelope.Content != "hi" {
++		t.Fatal("canceled RPC lost or changed committed push", calls)
++	}
++	retry, err := rig.svc.SendMessage(t.Context(), request)
++	rig.svc.WaitForPushes()
++	if err != nil || retry.GetSeq() != 1 || len(rig.pub.snapshot()) != 3 {
++		t.Fatal("replay published twice", err)
++	}
++	accepted, err := send(t, rig.svc, next)
++	if err != nil || accepted.GetSeq() != 2 || !accepted.GetDelivered() {
++		t.Fatal("retry after relief failed", err)
++	}
++}
++
++func TestGroupAdmissionReleasedOnErrors(t *testing.T) {
++	st := newFakeStore()
++	rig := newTestRig(st, newFakeAlloc())
++	rig.svc.groupSlots = make(chan struct{}, 1)
++	rig.groups.add("g1", "bob")
++	if _, err := send(t, rig.svc, groupEnv("g1")); status.Code(err) != codes.PermissionDenied {
++		t.Fatal(err)
++	}
++	rig.groups.add("g1", "alice", "bob")
++	st.insertErr = context.Canceled
++	if _, err := send(t, rig.svc, groupEnv("g1")); status.Code(err) != codes.Internal {
++		t.Fatal(err)
++	}
++	st.insertErr = nil
++	if _, err := send(t, rig.svc, groupEnv("g1")); err != nil {
++		t.Fatal("leaked group slot", err)
++	}
++}
+--- a/internal/logic/service.go
++++ b/internal/logic/service.go
+@@ -9,0 +10 @@
++	"sync"
+@@ -59,6 +60,14 @@
+-	store  messageStore
+-	alloc  seqAllocator
+-	routes routeLookup
+-	pub    publisher
+-	groups groupAccess
+-}
++	store      messageStore
++	alloc      seqAllocator
++	routes     routeLookup
++	pub        publisher
++	groups     groupAccess
++	groupSlots chan struct{}
++	pushes     sync.WaitGroup
++}
++
++// WaitForPushes 在 gRPC 停止接收请求且处理器全部退出后调用，先于关闭 Redis 和 MySQL。
++func (s *Service) WaitForPushes() { s.pushes.Wait() }
++
++// 每个 Logic 独立限制群发送，覆盖鉴权到发布的整个生命周期。
++const maxGroupInFlight = 12
+@@ -67 +76 @@
+-	return &Service{store: st, alloc: alloc, routes: routes, pub: pub, groups: groups}
++	return &Service{store: st, alloc: alloc, routes: routes, pub: pub, groups: groups, groupSlots: make(chan struct{}, maxGroupInFlight)}
+@@ -93,0 +103 @@
++	handoff := false
+@@ -94,0 +105,10 @@
++		select {
++		case s.groupSlots <- struct{}{}:
++			defer func() {
++				if !handoff {
++					<-s.groupSlots
++				}
++			}()
++		default:
++			return nil, status.Error(codes.Unavailable, "group sends busy; retry with the same msg_id")
++		}
+@@ -171 +191,11 @@
+-	// 4. 推送：尽力而为的通知通道，失败仅记录，可靠性由落库+seq 同步保证。
++	// Gateway 只需要提交回执。保留旧调用的同步订阅计数语义。
++	if isGroup && req.GetReturnAfterCommit() {
++		handoff = true
++		s.pushes.Go(func() {
++			defer func() { <-s.groupSlots }()
++			pushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++			defer cancel()
++			s.pushGroup(pushCtx, committedEnvelope(m))
++		})
++		return &imv1.SendMessageResponse{MsgId: committed.MsgId, Seq: committed.Seq, Envelope: committed}, nil
++	}
+@@ -176,10 +206 @@
+-		timer = perf.Start()
+-		uids, err := s.groups.MemberUIDs(pushCtx, strings.TrimPrefix(conv, "g:"))
+-		perf.End(timer, "members")
+-
+-		if err != nil {
+-			// 成员查询失败只降级推送，不失败发送：真相已落库，成员上线后 SYNC 补齐。
+-			slog.Error("group member lookup failed", "conv", conv, "err", err)
+-		} else {
+-			delivered = s.fanoutGroup(pushCtx, committed, uids)
+-		}
++		delivered = s.pushGroup(pushCtx, committed)
+@@ -193,0 +215,11 @@
++}
++
++func (s *Service) pushGroup(ctx context.Context, env *imv1.Envelope) bool {
++	timer := perf.Start()
++	uids, err := s.groups.MemberUIDs(ctx, strings.TrimPrefix(env.To, "g:"))
++	perf.End(timer, "members")
++	if err != nil {
++		slog.Error("group member lookup failed", "conv", env.To, "err", err)
++		return false
++	}
++	return s.fanoutGroup(ctx, env, uids)
+--- a/scripts/recovery.ps1
++++ b/scripts/recovery.ps1
+@@ -3 +3,2 @@
+-    [int]$Count = 1
++    [int]$Count = 1,
++    [switch]$Integration
+@@ -10 +11 @@
+-$envNames = @('MYSQL_ROOT_PASSWORD', 'MYSQL_PASSWORD', 'IM_RECOVERY_MYSQL_DSN', 'IM_RECOVERY_REDIS_ADDR')
++$envNames = @('MYSQL_ROOT_PASSWORD', 'MYSQL_PASSWORD', 'IM_RECOVERY_MYSQL_DSN', 'IM_RECOVERY_REDIS_ADDR', 'IM_TEST_MYSQL_DSN', 'IM_TEST_REDIS_ADDR')
+@@ -52,0 +54,6 @@
++    if ($Integration) {
++        $env:IM_TEST_MYSQL_DSN = $env:IM_RECOVERY_MYSQL_DSN
++        $env:IM_TEST_REDIS_ADDR = $env:IM_RECOVERY_REDIS_ADDR
++        & go test -race -count=1 ./internal/... ./cmd/imload ./cmd/imcli ./cmd/gateway
++        if ($LASTEXITCODE -ne 0) { throw "Integration tests failed (exit $LASTEXITCODE)." }
++    }

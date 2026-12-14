@@ -1,0 +1,49 @@
+ok  	im/internal/auth	12.096s
+?   	im/internal/config	[no test files]
+ok  	im/internal/gateway	2.964s
+ok  	im/internal/group	2.648s
+ok  	im/internal/logic	1.625s
+ok  	im/internal/perf	1.568s
+ok  	im/internal/profile	1.998s
+?   	im/internal/protocol	[no test files]
+ok  	im/internal/pubsub	1.844s
+ok  	im/internal/route	2.078s
+ok  	im/internal/seq	2.626s
+ok  	im/internal/store	29.288s
+ok  	im/cmd/imload	2.611s
+ok  	im/cmd/imcli	3.797s
+?   	im/cmd/gateway	[no test files]
+=== RUN   TestDualGatewayRecovery
+=== RUN   TestDualGatewayRecovery/commit_before_publish
+    recovery_test.go:86: MySQL rows=1 settled=1 Redis allocated=1; device timelines match
+    recovery_test.go:87: send-to-unknown=21.6568ms retry-to-confirm=2.6553ms two-device SYNC=9.8422ms live=0 missing=0 duplicates=0
+=== RUN   TestDualGatewayRecovery/sequence_gap
+=== RUN   TestDualGatewayRecovery/sequence_gap/late_commit
+    recovery_test.go:158: MySQL rows=2 settled=2 Redis allocated=2; device timelines match
+    recovery_test.go:159: held cursor=0, late commit and SYNC=27.4291ms, ordered seqs=[1 2] missing=0
+=== RUN   TestDualGatewayRecovery/sequence_gap/aborted_slot
+    recovery_test.go:184: MySQL rows=2 settled=3 Redis allocated=3; device timelines match
+    recovery_test.go:185: held cursor=0, abort and SYNC=5.0592424s, old slot rejected, same ID accepted at seq=3, missing=0
+=== RUN   TestDualGatewayRecovery/gateway_kill
+    recovery_test.go:248: MySQL rows=3 settled=3 Redis allocated=3; device timelines match
+    recovery_test.go:249: send-to-confirm=15.196ms healthy-device live=12.5125ms kill-to-reconnect=234.8186ms kill-to-SYNC=240.0238ms missed-live=1 missing=0 duplicates=0
+=== RUN   TestDualGatewayRecovery/group_gateway_kill
+    recovery_test.go:248: MySQL rows=3 settled=3 Redis allocated=3; device timelines match
+    recovery_test.go:249: send-to-confirm=22.3527ms healthy-device live=26.9073ms kill-to-reconnect=262.2572ms kill-to-SYNC=267.1342ms missed-live=1 missing=0 duplicates=0
+=== RUN   TestDualGatewayRecovery/group_overload_and_logic_kill
+    recovery_test.go:390: MySQL rows=12 settled=12 Redis allocated=12; device timelines match
+    recovery_test.go:396: MySQL rows=13 settled=13 Redis allocated=13; device timelines match
+    recovery_test.go:397: acked before publish=12 retryable rejection=1 direct=ok Logic kill-to-SYNC=118.3987ms same-ID retry seq=13 missing=0 duplicates=0
+=== RUN   TestDualGatewayRecovery/group_member_removed
+    recovery_test.go:285: MySQL rows=2 settled=2 Redis allocated=2; device timelines match
+--- PASS: TestDualGatewayRecovery (12.07s)
+    --- PASS: TestDualGatewayRecovery/commit_before_publish (0.87s)
+    --- PASS: TestDualGatewayRecovery/sequence_gap (6.37s)
+        --- PASS: TestDualGatewayRecovery/sequence_gap/late_commit (0.66s)
+        --- PASS: TestDualGatewayRecovery/sequence_gap/aborted_slot (5.71s)
+    --- PASS: TestDualGatewayRecovery/gateway_kill (1.41s)
+    --- PASS: TestDualGatewayRecovery/group_gateway_kill (1.38s)
+    --- PASS: TestDualGatewayRecovery/group_overload_and_logic_kill (1.14s)
+    --- PASS: TestDualGatewayRecovery/group_member_removed (0.88s)
+PASS
+ok  	im/cmd/logic	12.378s

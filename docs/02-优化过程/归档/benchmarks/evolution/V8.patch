@@ -1,0 +1,176 @@
+--- a/internal/logic/async_test.go
++++ b/internal/logic/async_test.go
+@@ -90,0 +91,13 @@
++
++func (f *fakePublisher) PublishGroup(ctx context.Context, targets map[string][]string, env *imv1.Envelope) (int64, error) {
++	var hits int64
++	var failure error
++	for gw, uids := range targets {
++		n, err := f.Publish(ctx, gw, &imv1.PushRequest{GroupUserIds: uids, Envelope: env})
++		if err != nil {
++			failure = err
++		}
++		hits += n
++	}
++	return hits, failure
++}
+--- a/internal/logic/events_test.go
++++ b/internal/logic/events_test.go
+@@ -31 +31,4 @@
+-type eventRecorder struct{ calls []*imv1.PushRequest }
++type eventRecorder struct {
++	fakePublisher
++	calls []*imv1.PushRequest
++}
+--- a/internal/logic/service.go
++++ b/internal/logic/service.go
+@@ -21,0 +22 @@
++	"im/internal/pubsub"
+@@ -45,4 +45,0 @@
+-type publisher interface {
+-	Publish(ctx context.Context, gatewayAddr string, req *imv1.PushRequest) (int64, error)
+-}
+-
+@@ -63 +60 @@
+-	pub        publisher
++	pub        pubsub.Publisher
+@@ -75 +72 @@
+-func NewService(st messageStore, alloc seqAllocator, routes routeLookup, pub publisher, groups groupAccess) *Service {
++func NewService(st messageStore, alloc seqAllocator, routes routeLookup, pub pubsub.Publisher, groups groupAccess) *Service {
+@@ -288,9 +285 @@
+-	delivered := false
+-	for gw, members := range byGateway {
+-		n, err := s.pub.Publish(ctx, gw, &imv1.PushRequest{GroupUserIds: members, Envelope: env})
+-		if err != nil {
+-			slog.Error("group publish failed", "gw", gw, "conv", env.To, "members", len(members), "err", err)
+-		} else if n > 0 {
+-			delivered = true
+-		}
+-	}
++	n, err := s.pub.PublishGroup(ctx, byGateway, env)
+@@ -298 +287,4 @@
+-	return delivered
++	if err != nil {
++		slog.Error("group publish failed", "conv", env.To, "err", err)
++	}
++	return n > 0
+@@ -423 +415 @@
+-func Register(srv *grpc.Server, st messageStore, alloc seqAllocator, routes routeLookup, pub publisher, groups groupAccess) *Service {
++func Register(srv *grpc.Server, st messageStore, alloc seqAllocator, routes routeLookup, pub pubsub.Publisher, groups groupAccess) *Service {
+--- /dev/null
++++ b/internal/pubsub/group_test.go
+@@ -0,0 +1,65 @@
++package pubsub
++
++import (
++	"context"
++	"slices"
++	"testing"
++	"time"
++
++	"github.com/redis/go-redis/v9"
++	"google.golang.org/protobuf/proto"
++
++	"im/api/imv1"
++)
++
++type publishBatch struct{ sizes []int }
++
++func (b *publishBatch) DialHook(next redis.DialHook) redis.DialHook          { return next }
++func (b *publishBatch) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
++func (b *publishBatch) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
++	return func(ctx context.Context, cmds []redis.Cmder) error {
++		if len(cmds) > 0 && cmds[0].Name() == "publish" {
++			b.sizes = append(b.sizes, len(cmds))
++		}
++		return next(ctx, cmds)
++	}
++}
++
++func TestGroupPipelinePreservesTargets(t *testing.T) {
++	rdb := testRedis(t)
++	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++	defer cancel()
++	a, b := t.Name()+"A", t.Name()+"B"
++	sub := rdb.Subscribe(ctx, Channel(a), Channel(b))
++	defer sub.Close()
++	for range 2 {
++		if _, err := sub.Receive(ctx); err != nil {
++			t.Fatal(err)
++		}
++	}
++	hook := &publishBatch{}
++	rdb.AddHook(hook)
++	env := &imv1.Envelope{MsgId: "m", To: "g:room", Seq: 1}
++	p := NewRedisPublisher(rdb)
++	dest := map[string][]string{a: {"a", "c"}, b: {"b"}, t.Name() + "offline": {"d"}, t.Name() + "invalid": {"\xff"}}
++	n, err := p.PublishGroup(ctx, dest, env)
++	if n != 2 || err == nil || !slices.Equal(hook.sizes, []int{3}) {
++		t.Fatalf("hits=%d err=%v batches=%v", n, err, hook.sizes)
++	}
++	expected := map[string][]string{Channel(a): dest[a], Channel(b): dest[b]}
++	for range 2 {
++		m, err := sub.ReceiveMessage(ctx)
++		if err != nil {
++			t.Fatal(err)
++		}
++		var push imv1.PushRequest
++		want, found := expected[m.Channel]
++		if err := proto.Unmarshal([]byte(m.Payload), &push); err != nil || !found || !proto.Equal(push.Envelope, env) || !slices.Equal(want, push.GroupUserIds) {
++			t.Fatal("unexpected group payload", m.Channel, err)
++		}
++		delete(expected, m.Channel)
++	}
++	if n, err := p.PublishGroup(ctx, nil, env); n != 0 || err != nil || len(hook.sizes) != 1 {
++		t.Fatal(n, err)
++	}
++}
+--- a/internal/pubsub/pubsub.go
++++ b/internal/pubsub/pubsub.go
+@@ -4,0 +5,2 @@
++	"errors"
++	"fmt"
+@@ -15,0 +18 @@
++	PublishGroup(ctx context.Context, targets map[string][]string, env *imv1.Envelope) (int64, error)
+@@ -35,0 +39,30 @@
++
++// PublishGroup 同一次往返发送各网关的独立指令。非事务，单个错误不抹掉其他订阅命中。
++func (p *RedisPublisher) PublishGroup(ctx context.Context, targets map[string][]string, env *imv1.Envelope) (int64, error) {
++	if len(targets) == 0 {
++		return 0, nil
++	}
++	pipe := p.rdb.Pipeline()
++	cmds := make(map[string]*redis.IntCmd, len(targets))
++	var failures []error
++	for gw, uids := range targets {
++		data, err := proto.Marshal(&imv1.PushRequest{GroupUserIds: uids, Envelope: env})
++		if err != nil {
++			failures = append(failures, fmt.Errorf("encode %s: %w", gw, err))
++			continue
++		}
++		cmds[gw] = pipe.Publish(ctx, Channel(gw), data)
++	}
++	// Exec 只返回首错。逐条处理，避免重发已经成功的通知。
++	_, _ = pipe.Exec(ctx)
++	var hits int64
++	for gw, cmd := range cmds {
++		n, err := cmd.Result()
++		if err != nil {
++			failures = append(failures, fmt.Errorf("publish %s: %w", gw, err))
++			continue
++		}
++		hits += n
++	}
++	return hits, errors.Join(failures...)
++}
+--- a/internal/store/messages.go
++++ b/internal/store/messages.go
+@@ -10,0 +11,2 @@
++
++	"im/internal/perf"
+@@ -81 +83,4 @@
+-	return tx.Commit()
++	start := perf.Start()
++	err = tx.Commit()
++	perf.End(start, "commit")
++	return err
