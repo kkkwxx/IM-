@@ -146,11 +146,7 @@ func (s *Server) subscribePush(ctx context.Context) {
 				slog.Warn("bad push payload", "err", err)
 				continue
 			}
-			if req.Event != nil {
-				s.hub.deliverEvent(req.UserId, req.Event)
-			} else if req.Envelope != nil {
-				s.hub.deliver(req.UserId, req.Envelope)
-			}
+			s.hub.deliverPush(req)
 		}
 	}
 }

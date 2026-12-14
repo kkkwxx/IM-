@@ -28,7 +28,10 @@ func (f *fakeStore) KnownDirectIDs(ctx context.Context, ids []string) ([]string,
 	return nil, nil
 }
 
-type eventRecorder struct{ calls []*imv1.PushRequest }
+type eventRecorder struct {
+	fakePublisher
+	calls []*imv1.PushRequest
+}
 
 func (r *eventRecorder) Publish(_ context.Context, _ string, p *imv1.PushRequest) (int64, error) {
 	r.calls = append(r.calls, p)

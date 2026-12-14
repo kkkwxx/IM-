@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"im/internal/perf"
 )
 
 type Message struct {
@@ -34,18 +36,13 @@ func (s *Store) InsertMessage(ctx context.Context, m *Message) error {
 	}
 	defer tx.Rollback()
 
-	// 迁移前的序号没有单独的槽位。这里用普通读检查历史上限，发送请求不会锁水位行。
-	var legacySeq int64
-	if err := tx.GetContext(ctx, &legacySeq,
-		`SELECT COALESCE((SELECT legacy_seq FROM message_sync_watermarks WHERE conv_id = ?), 0)`, m.ConvID); err != nil {
-		return err
-	}
-	if m.Seq <= legacySeq {
-		return ErrSeqAborted
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO message_seq_slots (conv_id, seq, aborted) VALUES (?, ?, FALSE)`, m.ConvID, m.Seq); err != nil {
+	// READ COMMITTED 下在写号位的同一条语句中检查迁移上限，避免单独查询。
+	slot, err := tx.ExecContext(ctx,
+		`INSERT INTO message_seq_slots (conv_id,seq,aborted)
+   SELECT ?,?,FALSE FROM DUAL
+   WHERE ? > COALESCE((SELECT legacy_seq FROM message_sync_watermarks WHERE conv_id=?),0)`,
+		m.ConvID, m.Seq, m.Seq, m.ConvID)
+	if err != nil {
 		var me *mysql.MySQLError
 		if !errors.As(err, &me) || me.Number != 1062 {
 			return err
@@ -59,6 +56,11 @@ func (s *Store) InsertMessage(ctx context.Context, m *Message) error {
 			return ErrSeqAborted
 		}
 		return ErrDuplicateSeq
+	}
+	if n, err := slot.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrSeqAborted
 	}
 
 	_, err = tx.ExecContext(ctx,
@@ -78,7 +80,10 @@ func (s *Store) InsertMessage(ctx context.Context, m *Message) error {
 		}
 		return err
 	}
-	return tx.Commit()
+	start := perf.Start()
+	err = tx.Commit()
+	perf.End(start, "commit")
+	return err
 }
 
 // GetByMsgID 未找到时返回 (nil, nil)。

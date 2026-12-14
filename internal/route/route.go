@@ -2,6 +2,8 @@ package route
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -120,4 +122,107 @@ func (t *Table) Lookup(ctx context.Context, uid string) ([]string, error) {
 	}
 	sort.Strings(gws)
 	return gws, nil
+}
+
+// Redis 单实例。每个脚本处理至多 128 个键，共用一次服务器时钟。
+// pcall 把坏键隔离在对应位置，离线用户也保留一个空数组，避免投错人。
+var lookupBatch = redis.NewScript(`
+local clock = redis.call('TIME')
+local cutoff = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000) - tonumber(ARGV[1])
+local result = {}
+for i, key in ipairs(KEYS) do
+  local entries = redis.pcall('HGETALL', key)
+  if entries.err then
+    result[i] = entries
+  else
+    local gateways = {}
+    local seen = {}
+    for j = 1, #entries, 2 do
+      local gw, timestamp = string.match(entries[j+1], '^(.+)|(%d+)$')
+      if not timestamp or tonumber(timestamp) <= cutoff then
+        redis.call('HDEL', key, entries[j])
+      elseif not seen[gw] then
+        seen[gw] = true
+        table.insert(gateways, gw)
+      end
+    end
+    result[i] = gateways
+  end
+end
+return result
+`)
+
+// LookupMany 每个 pipeline 最多 4 个脚本，失败时保留其他用户的结果。
+func (t *Table) LookupMany(ctx context.Context, uids []string) (map[string][]string, error) {
+	const batchSize = 128
+	out := make(map[string][]string, len(uids))
+	var firstErr error
+	for batch := range slices.Chunk(uids, 4*batchSize) {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		keys := make([]string, len(batch))
+		for i, uid := range batch {
+			keys[i] = key(uid)
+		}
+		pipe := t.rdb.Pipeline()
+		var cmds []*redis.Cmd
+		for chunk := range slices.Chunk(keys, batchSize) {
+			cmds = append(cmds, lookupBatch.EvalSha(ctx, pipe, chunk, t.ttl.Milliseconds()))
+		}
+		// Exec 仅报告首错，按命令检查并只重试缺脚本的批次。
+		_, _ = pipe.Exec(ctx)
+		for i, cmd := range cmds {
+			if redis.HasErrorPrefix(cmd.Err(), "NOSCRIPT") {
+				cmds[i] = lookupBatch.Eval(ctx, pipe, keys[i*batchSize:min((i+1)*batchSize, len(keys))], t.ttl.Milliseconds())
+			}
+		}
+		if pipe.Len() > 0 {
+			_, _ = pipe.Exec(ctx)
+		}
+		for i, cmd := range cmds {
+			chunk := batch[i*batchSize : min((i+1)*batchSize, len(batch))]
+			if err := decodeRoutes(cmd, chunk, out); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return out, firstErr
+}
+
+func decodeRoutes(cmd *redis.Cmd, uids []string, out map[string][]string) error {
+	rows, err := cmd.Slice()
+	if err != nil {
+		return err
+	}
+	if len(rows) != len(uids) {
+		return fmt.Errorf("route rows: got %d, want %d", len(rows), len(uids))
+	}
+	var firstErr error
+	for i, row := range rows {
+		if failure, ok := row.(error); ok {
+			if firstErr == nil {
+				firstErr = failure
+			}
+			continue
+		}
+		values, ok := row.([]any)
+		if !ok {
+			return fmt.Errorf("unexpected route row %T", row)
+		}
+		if len(values) == 0 {
+			continue
+		}
+		gws := make([]string, len(values))
+		for j, value := range values {
+			gw, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("unexpected gateway %T", value)
+			}
+			gws[j] = gw
+		}
+		sort.Strings(gws)
+		out[uids[i]] = gws
+	}
+	return firstErr
 }

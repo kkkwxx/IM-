@@ -37,6 +37,7 @@ service Logic {
 
 message SendMessageRequest {
   Envelope envelope = 1;
+  bool return_after_commit = 2; // 仅群聊，提交后即返回。推送在后台执行，此时 delivered 固定为 false
 }
 
 message SendMessageResponse {
@@ -47,11 +48,13 @@ message SendMessageResponse {
 }
 
 // PushRequest 是 logic→gateway 的推送载荷（M3 起经 Redis Pub/Sub 定向频道传输，
-// 复用 protobuf 契约，与 WS 帧零转换）。user_id 指明本实例上要扇出的目标用户。
+// 复用 protobuf 契约）。user_id 用于单聊、事件和旧版逐人群推送。
 message PushRequest {
   string user_id = 1;
   Envelope envelope = 2;
   Event event = 3;
+  // 仅用于群消息，与 user_id、event 互斥。只列本 Gateway 的目标成员。
+  repeated string group_user_ids = 4;
 }
 
 // Frame 是客户端 WS 二进制帧的唯一格式：oneof 保证一帧只有一种载荷。

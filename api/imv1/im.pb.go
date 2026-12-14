@@ -285,10 +285,11 @@ func (x *Envelope) GetDirect() bool {
 }
 
 type SendMessageRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Envelope      *Envelope              `protobuf:"bytes,1,opt,name=envelope,proto3" json:"envelope,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Envelope          *Envelope              `protobuf:"bytes,1,opt,name=envelope,proto3" json:"envelope,omitempty"`
+	ReturnAfterCommit bool                   `protobuf:"varint,2,opt,name=return_after_commit,json=returnAfterCommit,proto3" json:"return_after_commit,omitempty"` // 仅群聊，提交后即返回。推送在后台执行，此时 delivered 固定为 false
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SendMessageRequest) Reset() {
@@ -326,6 +327,13 @@ func (x *SendMessageRequest) GetEnvelope() *Envelope {
 		return x.Envelope
 	}
 	return nil
+}
+
+func (x *SendMessageRequest) GetReturnAfterCommit() bool {
+	if x != nil {
+		return x.ReturnAfterCommit
+	}
+	return false
 }
 
 type SendMessageResponse struct {
@@ -397,12 +405,14 @@ func (x *SendMessageResponse) GetEnvelope() *Envelope {
 }
 
 // PushRequest 是 logic→gateway 的推送载荷（M3 起经 Redis Pub/Sub 定向频道传输，
-// 复用 protobuf 契约，与 WS 帧零转换）。user_id 指明本实例上要扇出的目标用户。
+// 复用 protobuf 契约）。user_id 用于单聊、事件和旧版逐人群推送。
 type PushRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
-	Envelope      *Envelope              `protobuf:"bytes,2,opt,name=envelope,proto3" json:"envelope,omitempty"`
-	Event         *Event                 `protobuf:"bytes,3,opt,name=event,proto3" json:"event,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	UserId   string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Envelope *Envelope              `protobuf:"bytes,2,opt,name=envelope,proto3" json:"envelope,omitempty"`
+	Event    *Event                 `protobuf:"bytes,3,opt,name=event,proto3" json:"event,omitempty"`
+	// 仅用于群消息，与 user_id、event 互斥。只列本 Gateway 的目标成员。
+	GroupUserIds  []string `protobuf:"bytes,4,rep,name=group_user_ids,json=groupUserIds,proto3" json:"group_user_ids,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -454,6 +464,13 @@ func (x *PushRequest) GetEnvelope() *Envelope {
 func (x *PushRequest) GetEvent() *Event {
 	if x != nil {
 		return x.Event
+	}
+	return nil
+}
+
+func (x *PushRequest) GetGroupUserIds() []string {
+	if x != nil {
+		return x.GroupUserIds
 	}
 	return nil
 }
@@ -1072,18 +1089,20 @@ const file_im_v1_im_proto_rawDesc = "" +
 	"\x0frequest_conv_id\x18\n" +
 	" \x01(\tR\rrequestConvId\x12\x1c\n" +
 	"\tretryable\x18\v \x01(\bR\tretryable\x12\x16\n" +
-	"\x06direct\x18\f \x01(\bR\x06direct\"A\n" +
+	"\x06direct\x18\f \x01(\bR\x06direct\"q\n" +
 	"\x12SendMessageRequest\x12+\n" +
-	"\benvelope\x18\x01 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\"\x89\x01\n" +
+	"\benvelope\x18\x01 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\x12.\n" +
+	"\x13return_after_commit\x18\x02 \x01(\bR\x11returnAfterCommit\"\x89\x01\n" +
 	"\x13SendMessageResponse\x12\x15\n" +
 	"\x06msg_id\x18\x01 \x01(\tR\x05msgId\x12\x1c\n" +
 	"\tdelivered\x18\x02 \x01(\bR\tdelivered\x12\x10\n" +
 	"\x03seq\x18\x03 \x01(\x04R\x03seq\x12+\n" +
-	"\benvelope\x18\x04 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\"w\n" +
+	"\benvelope\x18\x04 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\"\x9d\x01\n" +
 	"\vPushRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12+\n" +
 	"\benvelope\x18\x02 \x01(\v2\x0f.im.v1.EnvelopeR\benvelope\x12\"\n" +
-	"\x05event\x18\x03 \x01(\v2\f.im.v1.EventR\x05event\"\xc0\x02\n" +
+	"\x05event\x18\x03 \x01(\v2\f.im.v1.EventR\x05event\x12$\n" +
+	"\x0egroup_user_ids\x18\x04 \x03(\tR\fgroupUserIds\"\xc0\x02\n" +
 	"\x05Frame\x12+\n" +
 	"\amessage\x18\x01 \x01(\v2\x0f.im.v1.EnvelopeH\x00R\amessage\x12/\n" +
 	"\bsync_req\x18\x02 \x01(\v2\x12.im.v1.SyncRequestH\x00R\asyncReq\x122\n" +

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gorilla/websocket"
+	"google.golang.org/protobuf/proto"
 
 	"im/api/imv1"
 )
@@ -59,6 +60,50 @@ func TestHubDeliver(t *testing.T) {
 
 	if h.deliver("nobody", env) {
 		t.Fatal("deliver to offline user should fail")
+	}
+}
+
+func TestGroupPushIsolatesSlowDeviceAndNonMembers(t *testing.T) {
+	h := newHub()
+	slow, phone, desktop := testConn(t, "alice"), testConn(t, "alice"), testConn(t, "alice")
+	bob, outsider := testConn(t, "bob"), testConn(t, "outsider")
+	for _, c := range []*conn{slow, phone, desktop, bob, outsider} {
+		h.register(c)
+	}
+	for range cap(slow.sendCh) {
+		slow.sendCh <- &outbound{Frame: &imv1.Frame{}}
+	}
+	env := &imv1.Envelope{MsgId: "batch", To: "g:room"}
+	h.deliverPush(&imv1.PushRequest{GroupUserIds: []string{"alice", "bob"}, Envelope: env})
+	for _, c := range []*conn{phone, desktop, bob} {
+		if len(c.sendCh) != 1 || (<-c.sendCh).GetMessage().GetMsgId() != "batch" {
+			t.Fatalf("healthy device %s should get exactly one group message", c.id)
+		}
+	}
+	select {
+	case <-slow.closeCh:
+	default:
+		t.Fatal("full device queue was not disconnected")
+	}
+	if len(outsider.sendCh) != 0 {
+		t.Fatal("non-member received group message")
+	}
+}
+
+func TestPushRecipientFormats(t *testing.T) {
+	h := newHub()
+	c := testConn(t, "alice")
+	h.register(c)
+	env := &imv1.Envelope{MsgId: "legacy", To: "g:room"}
+	h.deliverPush(&imv1.PushRequest{UserId: "alice", Envelope: env})
+	if len(c.sendCh) != 1 || (<-c.sendCh).GetMessage().GetMsgId() != "legacy" {
+		t.Fatal("lost legacy group message")
+	}
+	h.deliverPush(&imv1.PushRequest{UserId: "alice", GroupUserIds: []string{"bob"}, Envelope: env})
+	h.deliverPush(&imv1.PushRequest{GroupUserIds: []string{"alice"}, Envelope: &imv1.Envelope{To: "g:room", Direct: true}})
+	h.deliverPush(&imv1.PushRequest{GroupUserIds: []string{"alice"}, Event: &imv1.Event{}})
+	if len(c.sendCh) != 0 {
+		t.Fatal("invalid group batch was delivered")
 	}
 }
 
@@ -118,7 +163,7 @@ func TestBackpressureKicksSlowConsumer(t *testing.T) {
 	h.register(c)
 
 	for i := 0; i < sendQueue; i++ {
-		c.sendCh <- &imv1.Frame{}
+		c.sendCh <- &outbound{Frame: &imv1.Frame{}}
 	}
 	if h.deliver("slow", &imv1.Envelope{MsgId: "overflow"}) {
 		t.Fatal("deliver to full queue should fail (backpressure)")
@@ -127,5 +172,25 @@ func TestBackpressureKicksSlowConsumer(t *testing.T) {
 	case <-c.closeCh:
 	default:
 		t.Fatal("slow consumer should be disconnected")
+	}
+}
+
+func TestGroupPushSharesEncodedFrame(t *testing.T) {
+	h := newHub()
+	a, b := testConn(t, "a"), testConn(t, "b")
+	h.register(a)
+	h.register(b)
+	env := &imv1.Envelope{MsgId: "same", To: "g:room", Seq: 123, Content: "hello"}
+	h.deliverPush(&imv1.PushRequest{GroupUserIds: []string{"a", "b"}, Envelope: env})
+	if len(a.sendCh) != 1 || len(b.sendCh) != 1 {
+		t.Fatal("missing delivery")
+	}
+	x, y := <-a.sendCh, <-b.sendCh
+	if len(x.encoded) == 0 || len(y.encoded) == 0 || &x.encoded[0] != &y.encoded[0] {
+		t.Fatal("duplicated serialization")
+	}
+	var frame imv1.Frame
+	if err := proto.Unmarshal(x.encoded, &frame); err != nil || !proto.Equal(frame.GetMessage(), env) {
+		t.Fatal("wrong wire payload", err)
 	}
 }

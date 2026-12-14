@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +12,80 @@ import (
 
 	"github.com/redis/go-redis/v9"
 )
+
+type routeBatches struct {
+	sizes, keys []int
+	missFirst   bool
+}
+
+func (b *routeBatches) DialHook(next redis.DialHook) redis.DialHook          { return next }
+func (b *routeBatches) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
+func (b *routeBatches) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		if len(cmds) > 0 && cmds[0].Name() == "evalsha" {
+			// 只让指定命令命中 NOSCRIPT，避免清空共享 Redis 的脚本缓存。
+			if b.missFirst && len(b.sizes) == 0 {
+				cmds[0].Args()[1] = strings.Repeat("0", 40)
+			}
+			b.sizes = append(b.sizes, len(cmds))
+			for _, cmd := range cmds {
+				b.keys = append(b.keys, cmd.Args()[2].(int))
+			}
+		}
+		return next(ctx, cmds)
+	}
+}
+
+func TestLookupManyColdScript(t *testing.T) {
+	tb, rdb, uid := testTable(t)
+	ctx := context.Background()
+	if err := tb.Register(ctx, uid, "live", "gw"); err != nil {
+		t.Fatal(err)
+	}
+	rdb.AddHook(&routeBatches{missFirst: true})
+	got, err := tb.LookupMany(ctx, []string{uid, uid + "offline"})
+	if err != nil || !slices.Equal(got[uid], []string{"gw"}) || len(got[uid+"offline"]) != 0 {
+		t.Fatalf("cold script routes=%v error=%v", got, err)
+	}
+}
+
+// 错误键不能使其他成员漏收，离线空结果不能让后一位成员的路由错位。
+func TestLookupManyBoundedPartialResults(t *testing.T) {
+	tb, rdb, uid := testTable(t)
+	ctx := context.Background()
+	uids := make([]string, 257)
+	for i := range uids {
+		uids[i] = uid + strconv.Itoa(i)
+	}
+	t.Cleanup(func() { rdb.Del(ctx, key(uids[0]), key(uids[1]), key(uids[256])) })
+	for i, gw := range []string{"b", "a", "b"} {
+		if err := tb.Register(ctx, uids[0], strconv.Itoa(i), gw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rdb.HSet(ctx, key(uids[0]), "dead", "stale|1").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rdb.Set(ctx, key(uids[1]), "wrong type", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.Register(ctx, uids[256], "live", "c"); err != nil {
+		t.Fatal(err)
+	}
+	hook := &routeBatches{}
+	rdb.AddHook(hook)
+	got, err := tb.LookupMany(ctx, uids)
+	if err == nil || !slices.Equal(got[uids[0]], []string{"a", "b"}) || len(got[uids[1]]) != 0 ||
+		len(got[uids[255]]) != 0 || !slices.Equal(got[uids[256]], []string{"c"}) {
+		t.Fatalf("routes=%v error=%v", got, err)
+	}
+	if n, err := rdb.HLen(ctx, key(uids[0])).Result(); err != nil || n != 3 {
+		t.Fatalf("stale field retained: %d, %v", n, err)
+	}
+	if !slices.Equal(hook.sizes, []int{3}) || !slices.Equal(hook.keys, []int{128, 128, 1}) {
+		t.Fatalf("unbounded or serial lookup: %v", hook.sizes)
+	}
+}
 
 // 集成测试需要真实 Redis：
 // IM_TEST_REDIS_ADDR=127.0.0.1:6379 go test ./internal/route/

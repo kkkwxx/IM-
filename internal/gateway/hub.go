@@ -1,9 +1,14 @@
 package gateway
 
 import (
+	"log/slog"
+	"strings"
 	"sync"
 
+	"google.golang.org/protobuf/proto"
+
 	"im/api/imv1"
+	"im/internal/perf"
 )
 
 // hub 维护本地路由 uid → 连接集合（多端同步：推送扇出到该用户所有设备）。
@@ -38,6 +43,45 @@ func (h *hub) remove(userID string, c *conn) {
 		if len(set) == 0 {
 			delete(h.conns, userID)
 		}
+	}
+}
+
+// deliverPush 只向 Logic 指定的用户投递。批量目标仅适用于群消息。
+func (h *hub) deliverPush(req *imv1.PushRequest) {
+	if len(req.GroupUserIds) > 0 {
+		env := req.Envelope
+		if req.UserId != "" || req.Event != nil || env == nil || env.Direct || !strings.HasPrefix(env.To, "g:") {
+			return
+		}
+		timer := perf.Start()
+		defer perf.End(timer, "dispatch")
+		frame := &imv1.Frame{Payload: &imv1.Frame_Message{Message: env}}
+		data, err := proto.Marshal(frame)
+		if err != nil {
+			slog.Error("marshal group frame", "err", err)
+			return
+		}
+		msg := &outbound{Frame: frame, encoded: data}
+		targets := make([]*conn, 0, len(req.GroupUserIds))
+		h.mu.RLock()
+		for _, uid := range req.GroupUserIds {
+			for _, c := range h.conns[uid] {
+				targets = append(targets, c)
+			}
+		}
+		h.mu.RUnlock()
+		for _, c := range targets {
+			if !c.enqueue(msg) {
+				c.shutdown()
+			}
+		}
+		return
+	}
+	// 保留单聊、事件以及旧 Logic 逐人发布的群消息。
+	if req.Event != nil {
+		h.deliverEvent(req.UserId, req.Event)
+	} else if req.Envelope != nil {
+		h.deliver(req.UserId, req.Envelope)
 	}
 }
 

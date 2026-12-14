@@ -590,3 +590,32 @@ func TestDisbandGroupKeepsMembersAndBlocksMutations(t *testing.T) {
 		t.Fatalf("outsider leaked in: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestGroupSendState(t *testing.T) {
+	e := newGroupEnv(t)
+	owner, peer, gid := e.user("a"), e.user("b"), e.groupID()
+	ctx := t.Context()
+	if _, _, err := e.s.GroupSendState(ctx, gid, owner); err != ErrGroupNotFound {
+		t.Fatal("missing", err)
+	}
+	if err := e.s.CreateGroup(ctx, gid, "name", owner, []string{peer}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(uid string, wantStatus int8, want bool) {
+		t.Helper()
+		status, member, err := e.s.GroupSendState(ctx, strings.ToUpper(gid), uid)
+		if err != nil || member != want || status != wantStatus {
+			t.Fatalf("got status=%d member=%t err=%v", status, member, err)
+		}
+	}
+	check(peer, GroupActive, true)
+	if err := e.s.RemoveGroupMember(ctx, gid, owner, peer); err != nil {
+		t.Fatal(err)
+	}
+	check(peer, GroupActive, false)
+	if err := e.s.DisbandGroup(ctx, gid, owner); err != nil {
+		t.Fatal(err)
+	}
+	check(peer, GroupDissolved, false)
+	check(owner, GroupDissolved, true)
+}

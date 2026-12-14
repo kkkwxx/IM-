@@ -405,3 +405,13 @@ func TestMemberUIDs(t *testing.T) {
 		t.Fatalf("MemberUIDs after kick = %v, want [alice carol]", uids)
 	}
 }
+
+func (f *fakeGroupStore) GroupSendState(_ context.Context, id, uid string) (int8, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g := f.groups[id]
+	if g == nil {
+		return 0, false, store.ErrGroupNotFound
+	}
+	return g.Status, f.members[id][uid], nil
+}

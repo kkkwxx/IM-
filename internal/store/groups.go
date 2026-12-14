@@ -154,6 +154,20 @@ func canonicalMembers(ctx context.Context, tx *sqlx.Tx, input []string) ([]strin
 	return canonical, nil
 }
 
+func (s *Store) GroupSendState(ctx context.Context, groupID, uid string) (int8, bool, error) {
+	groupID = strings.ToLower(groupID)
+	var status int8
+	var member bool
+	err := s.db.QueryRowContext(ctx,
+		"SELECT g.status, gm.uid IS NOT NULL FROM `groups` g "+
+			"LEFT JOIN group_members gm ON gm.group_id=g.id AND gm.uid=? "+
+			"WHERE g.id=? AND CAST(g.id AS BINARY)=CAST(? AS BINARY)", uid, groupID, groupID).Scan(&status, &member)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, ErrGroupNotFound
+	}
+	return status, member, err
+}
+
 func (s *Store) IsGroupMember(ctx context.Context, groupID, uid string) (bool, error) {
 	groupID = strings.ToLower(groupID)
 	var n int

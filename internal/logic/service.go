@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -16,7 +17,9 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"im/api/imv1"
+	"im/internal/perf"
 	"im/internal/protocol"
+	"im/internal/pubsub"
 	"im/internal/store"
 )
 
@@ -35,12 +38,9 @@ type seqAllocator interface {
 }
 
 type routeLookup interface {
+	LookupMany(ctx context.Context, uids []string) (map[string][]string, error)
 	Online(context.Context, []string) (map[string]bool, error)
 	Lookup(ctx context.Context, uid string) ([]string, error)
-}
-
-type publisher interface {
-	Publish(ctx context.Context, gatewayAddr string, req *imv1.PushRequest) (int64, error)
 }
 
 // groupAccess 是 logic 对群业务的最小依赖：发送鉴权、读权限、成员扇出列表。
@@ -54,15 +54,24 @@ type groupAccess interface {
 // 推送失败不影响可靠性，接收方上线后按 seq 增量同步补齐。
 type Service struct {
 	imv1.UnimplementedLogicServer
-	store  messageStore
-	alloc  seqAllocator
-	routes routeLookup
-	pub    publisher
-	groups groupAccess
+	store      messageStore
+	alloc      seqAllocator
+	routes     routeLookup
+	pub        pubsub.Publisher
+	groups     groupAccess
+	groupSlots chan struct{}
+	pushes     sync.WaitGroup
 }
 
-func NewService(st messageStore, alloc seqAllocator, routes routeLookup, pub publisher, groups groupAccess) *Service {
-	return &Service{store: st, alloc: alloc, routes: routes, pub: pub, groups: groups}
+// WaitForPushes 在 gRPC 停止接收请求且处理器全部退出后调用，先于关闭 Redis 和 MySQL。
+func (s *Service) WaitForPushes() { s.pushes.Wait() }
+
+// 每个 Logic 独立限制群发送，覆盖鉴权到发布的整个生命周期。
+// 默认数据库池为 50 个连接，群发送即使都在查库也只占不到一半。
+const maxGroupInFlight = 24
+
+func NewService(st messageStore, alloc seqAllocator, routes routeLookup, pub pubsub.Publisher, groups groupAccess) *Service {
+	return &Service{store: st, alloc: alloc, routes: routes, pub: pub, groups: groups, groupSlots: make(chan struct{}, maxGroupInFlight)}
 }
 
 // convID 单聊会话键：双方 uid 排序拼接，保证 alice→bob 与 bob→alice 落在同一会话。
@@ -86,9 +95,21 @@ func (s *Service) SendMessage(ctx context.Context, req *imv1.SendMessageRequest)
 		return nil, status.Error(codes.InvalidArgument, "message content exceeds 4096 characters")
 	}
 
+	timer := perf.Start()
 	conv := convID(env.From, env.To)
 	isGroup := !env.Direct && strings.HasPrefix(env.To, "g:")
+	handoff := false
 	if isGroup {
+		select {
+		case s.groupSlots <- struct{}{}:
+			defer func() {
+				if !handoff {
+					<-s.groupSlots
+				}
+			}()
+		default:
+			return nil, status.Error(codes.Unavailable, "group sends busy; retry with the same msg_id")
+		}
 		// 群会话：conv_id 即 Envelope.To；鉴权必须先于查重，防非成员探测消息存在性。
 		conv = protocol.GroupConversationID(strings.TrimPrefix(env.To, "g:"))
 		if err := s.groups.AuthorizeSend(ctx, strings.TrimPrefix(conv, "g:"), env.From); err != nil {
@@ -107,6 +128,8 @@ func (s *Service) SendMessage(ctx context.Context, req *imv1.SendMessageRequest)
 		return nil, err
 	}
 
+	perf.End(timer, "authorize")
+	timer = perf.Start()
 	// 1. 查重：落库成功但响应丢失的重试在这里幂等返回原 seq，不领新号。
 	existing, err := s.store.GetByMsgID(ctx, conv, env.MsgId)
 	if err != nil {
@@ -116,12 +139,16 @@ func (s *Service) SendMessage(ctx context.Context, req *imv1.SendMessageRequest)
 		return replayMessage(existing, env)
 	}
 
+	perf.End(timer, "dedup")
+	timer = perf.Start()
 	// 2. 领号：Redis 原子 INCR。未落库的序号由后台在结算时关闭。
 	seq, err := s.alloc.Alloc(ctx, conv)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "seq alloc: %v", err)
 	}
 
+	perf.End(timer, "alloc")
+	timer = perf.Start()
 	// 3. 落库：唯一索引是幂等与防重号的最终防线。
 	m := &store.Message{
 		ConvID:    conv,
@@ -155,28 +182,45 @@ func (s *Service) SendMessage(ctx context.Context, req *imv1.SendMessageRequest)
 		}
 	}
 
+	perf.End(timer, "persist")
+
 	committed := committedEnvelope(m)
 
-	// 4. 推送：尽力而为的通知通道，失败仅记录，可靠性由落库+seq 同步保证。
+	// Gateway 只需要提交回执。保留旧调用的同步订阅计数语义。
+	if isGroup && req.GetReturnAfterCommit() {
+		handoff = true
+		s.pushes.Go(func() {
+			defer func() { <-s.groupSlots }()
+			pushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			s.pushGroup(pushCtx, committedEnvelope(m))
+		})
+		return &imv1.SendMessageResponse{MsgId: committed.MsgId, Seq: committed.Seq, Envelope: committed}, nil
+	}
 	pushCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	delivered := false
 	if isGroup {
-		uids, err := s.groups.MemberUIDs(pushCtx, strings.TrimPrefix(conv, "g:"))
-		if err != nil {
-			// 成员查询失败只降级推送，不失败发送：真相已落库，成员上线后 SYNC 补齐。
-			slog.Error("group member lookup failed", "conv", conv, "err", err)
-		} else {
-			delivered = s.fanout(pushCtx, committed, uids)
-		}
+		delivered = s.pushGroup(pushCtx, committed)
 	} else {
 		uids := []string{committed.To}
 		if committed.From != committed.To {
 			uids = append(uids, committed.From)
 		}
-		delivered = s.fanout(pushCtx, committed, uids)
+		delivered = s.fanoutDirect(pushCtx, committed, uids)
 	}
 	return &imv1.SendMessageResponse{MsgId: committed.MsgId, Seq: committed.Seq, Delivered: delivered, Envelope: committed}, nil
+}
+
+func (s *Service) pushGroup(ctx context.Context, env *imv1.Envelope) bool {
+	timer := perf.Start()
+	uids, err := s.groups.MemberUIDs(ctx, strings.TrimPrefix(env.To, "g:"))
+	perf.End(timer, "members")
+	if err != nil {
+		slog.Error("group member lookup failed", "conv", env.To, "err", err)
+		return false
+	}
+	return s.fanoutGroup(ctx, env, uids)
 }
 
 func replayMessage(existing *store.Message, env *imv1.Envelope) (*imv1.SendMessageResponse, error) {
@@ -224,8 +268,31 @@ func (s *Service) checkPeerUID(ctx context.Context, requested string) error {
 	return nil
 }
 
-// fanout 包括发送者的多端副本。单聊只统计接收方的订阅，群聊统计任一成员。
-func (s *Service) fanout(ctx context.Context, env *imv1.Envelope, uids []string) bool {
+// 成员快照按 UID 唯一，路由按 Gateway 去重。只把本机成员交给对应的 Gateway。
+func (s *Service) fanoutGroup(ctx context.Context, env *imv1.Envelope, uids []string) bool {
+	timer := perf.Start()
+	routes, err := s.routes.LookupMany(ctx, uids)
+	perf.End(timer, "routes")
+	timer = perf.Start()
+	if err != nil {
+		slog.Error("group route lookup failed", "conv", env.To, "err", err)
+	}
+	byGateway := make(map[string][]string)
+	for _, uid := range uids {
+		for _, gw := range routes[uid] {
+			byGateway[gw] = append(byGateway[gw], uid)
+		}
+	}
+	n, err := s.pub.PublishGroup(ctx, byGateway, env)
+	perf.End(timer, "publish")
+	if err != nil {
+		slog.Error("group publish failed", "conv", env.To, "err", err)
+	}
+	return n > 0
+}
+
+// fanoutDirect 包括发送者的多端副本，只统计接收方的订阅。
+func (s *Service) fanoutDirect(ctx context.Context, env *imv1.Envelope, uids []string) bool {
 	delivered := false
 	for _, uid := range uids {
 		gws, err := s.routes.Lookup(ctx, uid)
@@ -239,7 +306,7 @@ func (s *Service) fanout(ctx context.Context, env *imv1.Envelope, uids []string)
 				slog.Error("publish failed", "gw", gw, "uid", uid, "err", err)
 				continue
 			}
-			if subscribers > 0 && (!env.Direct || uid == env.To) {
+			if subscribers > 0 && uid == env.To {
 				delivered = true
 			}
 		}
@@ -346,7 +413,7 @@ func (s *Service) Sync(ctx context.Context, req *imv1.SyncRequest) (*imv1.SyncRe
 }
 
 // Register 把业务服务挂到 gRPC server。
-func Register(srv *grpc.Server, st messageStore, alloc seqAllocator, routes routeLookup, pub publisher, groups groupAccess) *Service {
+func Register(srv *grpc.Server, st messageStore, alloc seqAllocator, routes routeLookup, pub pubsub.Publisher, groups groupAccess) *Service {
 	svc := NewService(st, alloc, routes, pub, groups)
 	imv1.RegisterLogicServer(srv, svc)
 	return svc

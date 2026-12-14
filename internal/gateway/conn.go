@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
+	randv2 "math/rand/v2"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"im/api/imv1"
+	"im/internal/perf"
 	"im/internal/protocol"
 )
 
@@ -25,13 +27,19 @@ const (
 	rpcTimeout = 3 * time.Second
 )
 
+// 群推送共享只读编码，单播仍由各自的 writePump 编码。
+type outbound struct {
+	*imv1.Frame
+	encoded []byte
+}
+
 // conn 的并发模型：readPump 与 writePump 各一个 goroutine。
 // gorilla/websocket 的写不并发安全，所有写操作必须经 sendCh 由 writePump 串行化。
 type conn struct {
 	id        string // 每连接唯一，路由表 field 键；多端共存与精确清理的基础
 	userID    string
 	ws        *websocket.Conn
-	sendCh    chan *imv1.Frame
+	sendCh    chan *outbound
 	closeCh   chan struct{}
 	closeOnce sync.Once
 	// 订阅和上次授权快照由 hub.mu 保护。refresh 合并突发通知。
@@ -45,7 +53,7 @@ func newConn(userID string, ws *websocket.Conn) *conn {
 		id:      newID(),
 		userID:  userID,
 		ws:      ws,
-		sendCh:  make(chan *imv1.Frame, sendQueue),
+		sendCh:  make(chan *outbound, sendQueue),
 		closeCh: make(chan struct{}),
 		refresh: make(chan struct{}, 1),
 	}
@@ -54,6 +62,10 @@ func newConn(userID string, ws *websocket.Conn) *conn {
 // trySend 非阻塞投递。队列满说明客户端消费过慢（背压），
 // 返回 false 由调用方断开连接，而不是无界缓冲拖垮网关。
 func (c *conn) trySend(f *imv1.Frame) bool {
+	return c.enqueue(&outbound{Frame: f})
+}
+
+func (c *conn) enqueue(f *outbound) bool {
 	select {
 	case <-c.closeCh:
 		return false
@@ -158,13 +170,15 @@ func (c *conn) handleMessage(logic imv1.LogicClient, env *imv1.Envelope) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
-	req := &imv1.SendMessageRequest{Envelope: env}
+	req := &imv1.SendMessageRequest{Envelope: env, ReturnAfterCommit: true}
+	timer := perf.Start()
 	resp, err := logic.SendMessage(ctx, req)
 	if status.Code(err) == codes.Aborted {
 		// 已关闭的序号不能再写入。复用消息 ID，在同一个 RPC 时间预算内重试一次。
 		resp, err = logic.SendMessage(ctx, req)
 	}
 	cancel()
+	perf.End(timer, "send_rpc")
 	receipt := resp.GetEnvelope()
 	if err != nil || receipt == nil {
 		// 旧 Logic 只返回序号，无法据此确认原消息的内容。
@@ -235,15 +249,26 @@ func (c *conn) writePump() {
 				websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
 			return
 		case f := <-c.sendCh:
-			data, err := proto.Marshal(f)
-			if err != nil {
-				slog.Error("marshal frame", "user", c.userID, "err", err)
-				continue
+			var timer time.Time
+			if randv2.IntN(256) == 0 {
+				timer = perf.Start()
+			}
+			data := f.encoded
+			if data == nil {
+				var err error
+				data, err = proto.Marshal(f.Frame)
+				if err != nil {
+					slog.Error("marshal frame", "user", c.userID, "err", err)
+					continue
+				}
 			}
 			c.ws.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := c.ws.WriteMessage(websocket.BinaryMessage, data); err != nil {
 				slog.Warn("connection write error", "user", c.userID, "err", err)
 				return
+			}
+			if !timer.IsZero() {
+				perf.End(timer, "write", "backlog", len(c.sendCh))
 			}
 		case <-ticker.C:
 			c.ws.SetWriteDeadline(time.Now().Add(writeWait))

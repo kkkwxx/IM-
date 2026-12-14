@@ -20,6 +20,7 @@ type groupStore interface {
 	GetGroup(ctx context.Context, id string) (*store.Group, error)
 	ListGroupsByMember(ctx context.Context, uid string) ([]store.Group, error)
 	ListGroupMembers(ctx context.Context, groupID string) ([]string, error)
+	GroupSendState(ctx context.Context, groupID, uid string) (int8, bool, error)
 	IsGroupMember(ctx context.Context, groupID, uid string) (bool, error)
 	RenameGroup(ctx context.Context, groupID, ownerUID, name string) error
 	AddGroupMembers(ctx context.Context, groupID, ownerUID string, uids []string) (int, error)
@@ -137,19 +138,12 @@ func (s *Service) Disband(ctx context.Context, groupID, ownerUID string) error {
 
 // AuthorizeSend 发消息鉴权，顺序钉死：群存在 → active → 当前成员。
 func (s *Service) AuthorizeSend(ctx context.Context, groupID, uid string) error {
-	g, err := s.store.GetGroup(ctx, groupID)
+	status, ok, err := s.store.GroupSendState(ctx, groupID, uid)
 	if err != nil {
 		return err
 	}
-	if g == nil {
-		return store.ErrGroupNotFound
-	}
-	if g.Status == store.GroupDissolved {
+	if status == store.GroupDissolved {
 		return store.ErrGroupDissolved
-	}
-	ok, err := s.store.IsGroupMember(ctx, groupID, uid)
-	if err != nil {
-		return err
 	}
 	if !ok {
 		return store.ErrNotGroupMember

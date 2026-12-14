@@ -181,3 +181,35 @@ func TestConversationKeysUseExactComparison(t *testing.T) {
 		}
 	}
 }
+
+func TestMessageSpecialCharacters(t *testing.T) {
+	s, conv := testStore(t)
+	m := msg(conv, 1, "问?\\'😺")
+	m.Content = "正文\x00\r\n😺?\\'\""
+	m.Hop = ^uint32(0)
+	m.CreatedAt = m.CreatedAt.UTC().Truncate(time.Millisecond)
+	if err := s.InsertMessage(t.Context(), m); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetByMsgID(t.Context(), conv, m.MsgID)
+	if err != nil || got == nil || got.MsgID != m.MsgID || got.Content != m.Content || got.Hop != m.Hop || !got.CreatedAt.Equal(m.CreatedAt) {
+		t.Fatalf("message did not round-trip: %+v, %v", got, err)
+	}
+}
+
+func TestLegacyBoundaryBlocksSlot(t *testing.T) {
+	s, conv := testStore(t)
+	if _, err := s.db.Exec("INSERT INTO message_sync_watermarks(conv_id,settled_seq,legacy_seq) VALUES(?,7,7)", conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertMessage(t.Context(), msg(conv, 7, "old")); err != ErrSeqAborted {
+		t.Fatal("legacy got", err)
+	}
+	if err := s.InsertMessage(t.Context(), msg(conv, 8, "new")); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := s.db.Get(&count, "SELECT COUNT(*) FROM message_seq_slots WHERE conv_id=?", conv); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+}

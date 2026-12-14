@@ -34,8 +34,21 @@ func (f *fakeRoutes) Lookup(ctx context.Context, uid string) ([]string, error) {
 	return append([]string(nil), f.byUID[uid]...), nil
 }
 
+func (f *fakeRoutes) LookupMany(ctx context.Context, uids []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(uids))
+	for _, uid := range uids {
+		gws, err := f.Lookup(ctx, uid)
+		if err != nil {
+			return out, err
+		}
+		out[uid] = gws
+	}
+	return out, nil
+}
+
 type pushCall struct {
 	gw       string
+	members  string
 	uid      string
 	to       string
 	msgID    string
@@ -62,7 +75,8 @@ func (f *fakePublisher) Publish(ctx context.Context, gw string, req *imv1.PushRe
 		return 0, errors.New("gateway channel down")
 	}
 	f.calls = append(f.calls, pushCall{gw: gw, uid: req.UserId, to: req.Envelope.To, msgID: req.Envelope.MsgId,
-		seq: req.Envelope.Seq, envelope: proto.Clone(req.Envelope).(*imv1.Envelope)})
+		members: strings.Join(req.GroupUserIds, ","),
+		seq:     req.Envelope.Seq, envelope: proto.Clone(req.Envelope).(*imv1.Envelope)})
 	if gw == f.unsubscribedGW {
 		return 0, nil
 	}
@@ -879,12 +893,14 @@ func groupEnv(gid string) *imv1.Envelope {
 	return &imv1.Envelope{MsgId: "m1", Type: imv1.MsgType_MSG_TYPE_TEXT, From: "alice", To: "g:" + gid, Content: "hi"}
 }
 
-// 群发送：恰好一条 g:<id> 落库；每个成员（含发送者）按其路由定向发布一份。
+// 群发送只落库一次，每个相关 Gateway 收到一份本机成员列表。
 func TestSendGroupMessagePersistsOnceAndFansOutMembers(t *testing.T) {
 	st, alloc := newFakeStore(), newFakeAlloc()
 	rig := newTestRig(st, alloc)
-	rig.groups.add("g1", "alice", "bob", "carol")
+	rig.groups.add("g1", "alice", "bob", "carol", "offline")
+	rig.routes.byUID["bob"] = []string{"gw-1", "gw-2"}
 	rig.routes.byUID["carol"] = []string{"gw-2"}
+	rig.routes.byUID["outsider"] = []string{"gw-2"}
 
 	resp, err := send(t, rig.svc, groupEnv("g1"))
 	if err != nil {
@@ -901,20 +917,43 @@ func TestSendGroupMessagePersistsOnceAndFansOutMembers(t *testing.T) {
 		t.Fatalf("persisted message wrong: %+v", m)
 	}
 	calls := rig.pub.snapshot()
-	if len(calls) != 3 {
-		t.Fatalf("want one publish per member (sender included), got %+v", calls)
+	if len(calls) != 2 {
+		t.Fatalf("want one publish per gateway, got %+v", calls)
 	}
-	seen := map[string]bool{}
+	want := map[string]string{"gw-1": "alice,bob", "gw-2": "bob,carol"}
 	for _, c := range calls {
-		seen[c.gw+"|"+c.uid] = true
+		if expected, ok := want[c.gw]; !ok || c.uid != "" || c.members != expected {
+			t.Fatalf("wrong gateway recipients: %+v", c)
+		}
+		delete(want, c.gw)
 		if c.msgID != "m1" || c.seq != 1 || c.to != "g:g1" {
 			t.Fatalf("pushed payload wrong: %+v", c)
 		}
 	}
-	for _, want := range []string{"gw-1|alice", "gw-1|bob", "gw-2|carol"} {
-		if !seen[want] {
-			t.Fatalf("missing publish target %s, got %+v", want, calls)
-		}
+}
+
+func TestGroupDeliveryTracksSubscribedGateways(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		unsubscribed string
+		delivered    bool
+	}{
+		{"one healthy gateway", "", true},
+		{"remaining route is stale", "gw-2", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newTestRig(newFakeStore(), newFakeAlloc())
+			rig.groups.add("g1", "alice", "bob")
+			rig.routes.byUID["bob"] = []string{"gw-1", "gw-2"}
+			rig.pub.failGW, rig.pub.unsubscribedGW = "gw-1", tc.unsubscribed
+			resp, err := send(t, rig.svc, groupEnv("g1"))
+			if err != nil || resp.GetSeq() != 1 || resp.GetDelivered() != tc.delivered {
+				t.Fatalf("response=%v err=%v", resp, err)
+			}
+			if calls := rig.pub.snapshot(); len(calls) != 1 || calls[0].gw != "gw-2" || calls[0].members != "bob" {
+				t.Fatalf("unexpected target after failed publish: %+v", calls)
+			}
+		})
 	}
 }
 

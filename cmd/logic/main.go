@@ -66,6 +66,7 @@ func main() {
 	grpcSrv := grpc.NewServer()
 	groupSvc := group.NewService(st)
 	events := logic.Register(grpcSrv, st, alloc, routes, pub, groupSvc)
+	defer events.WaitForPushes()
 
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("GET /conversations", logic.DirectConversations(st, []byte(cfg.JWTSecret)))
@@ -114,12 +115,13 @@ func main() {
 	}
 }
 
+const sequenceGapGrace = 5 * time.Second
+
 func runSeqSettlement(ctx context.Context, st *store.Store) {
-	const gapGrace = 5 * time.Second
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		more, err := st.SettleSequences(ctx, gapGrace)
+		more, err := st.SettleSequences(ctx, sequenceGapGrace)
 		if err != nil && ctx.Err() == nil {
 			slog.Error("sequence settlement", "err", err)
 		}
